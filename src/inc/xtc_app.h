@@ -103,6 +103,15 @@ typedef struct xtc_app_opts {
  * (xtc_sup_add_child) are not drained or reported: the supervisor stop
  * in step 3 kills them.
  *
+ * CALLED FROM A PROC, the shutdown masks that proc (as xtc_mask_enter)
+ * until it is done: a kill of the caller meanwhile is deferred, and
+ * takes effect as the call ends, so the call then does not return
+ * (*report is written first).  Through 2.1.15 such a kill ended
+ * the shutdown half way: the supervisor was never stopped, no second
+ * shutdown was admitted, and xtc_app_run did not return.  A child that
+ * waits for the calling proc to leave before it finishes cannot be
+ * seen to drain, and is force-cancelled after drain_ns.
+ *
  * MULTI-LOOP LIMIT: the supervisor stops the executor the moment it
  * exits (step 3), so a child force-cancelled on a multi-loop app may be
  * frozen before its cleanup completes; it is then reported as a

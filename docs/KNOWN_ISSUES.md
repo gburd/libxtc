@@ -274,6 +274,32 @@ time, and timing has nothing to do with it.  The test now fails in
 that case, except on a macOS ucontext build, where it skips and says
 why.
 
+## FIXED (2.1.16): a kill of the process that runs xtc_app_shutdown left the app running
+
+`xtc_app_shutdown` may be called from a process on the app's loop (on
+a single-loop app, from any process that is not one of its children).
+It parks while it waits for the children.  A kill of the caller during
+that wait unwound it out of the shutdown: the supervisor was never
+stopped, the loop never halted, and a second shutdown is refused, so
+`xtc_app_run` did not return.  A child that ends the processes it owns
+when it takes `XTC_APP_SHUTDOWN_MSG`, so as to leave none behind, kills
+a request process that called the shutdown in just that way: on 2.1.15
+the app ran on for good, 3 of 3 runs.
+
+`xtc_app_shutdown` now masks a calling process from the moment it is
+admitted until it is done, as `xtc_mask_enter` does.  A kill meanwhile
+is deferred and takes effect as the call ends: the shutdown completes,
+the report is written, `xtc_app_run` returns, and the call itself does
+not return.  A child that waits for the caller to leave before it
+finishes is no longer seen to drain, and is force-cancelled after
+`drain_ns`; before, it could not be seen to drain either, since the
+shutdown that would have seen it was gone.
+
+`/m10.5/app/shutdown_caller_killed` is that listener and its request,
+with the listener returning at once and with it waiting for the
+request.  It fails before (the run does not return within 10 seconds)
+and passes now.
+
 ## FIXED (2.1.16): xtc_app_destroy waited 5 seconds for a supervisor that could not exit, then leaked it
 
 davros report 69.  `xtc_app_destroy` joined the root supervisor for up

@@ -230,6 +230,23 @@ survivor on an owned loop is freed with the app; on a borrowed loop
 .Pq Fa opts.loop
 it stays parked there.
 .Pp
+Called from a process, the shutdown masks that process
+.Pq as Xr xtc_mask_enter 3
+until it is done.
+A kill of the caller meanwhile is deferred and takes effect as the
+call ends: the shutdown completes and
+.Fa *report
+is written, but the call does not return.
+Through 2.1.15 such a kill ended the shutdown half way; the
+supervisor was never stopped, a second shutdown was refused, and
+.Fn xtc_app_run
+did not return.
+A child that ends the processes it owns when it is asked, the caller
+among them, is the usual way to meet this.
+A child that waits for the caller to leave before it finishes is not
+seen to drain, and is force-cancelled after
+.Fa drain_ns .
+.Pp
 The report is size-versioned: set
 .Fa report->size
 to
@@ -335,3 +352,5 @@ Since 2.1.16,
 on an app that owns its loop no longer waits for a root supervisor that
 has not exited; through 2.1.15 it waited 5 seconds and left the
 supervisor allocated.
+.Fn xtc_app_shutdown
+masks a calling process since the same release.

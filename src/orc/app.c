@@ -356,7 +356,7 @@ xtc_app_shutdown(xtc_app_t *a, int64_t drain_ns, int64_t force_ns,
 	xtc_pid_t self = xtc_self();
 	xtc_loop_t *self_loop;
 	int64_t t0, now;
-	int i, rc, expected = 0;
+	int i, rc, expected = 0, masked;
 	uint64_t bit;
 	unsigned char *forced;
 
@@ -384,6 +384,13 @@ xtc_app_shutdown(xtc_app_t *a, int64_t drain_ns, int64_t force_ns,
 	if (!atomic_compare_exchange_strong_explicit(&a->shutting_down,
 	    &expected, 1, memory_order_acq_rel, memory_order_acquire))
 		return XTC_E_INVAL;              /* one shutdown per app */
+	/* From here to the end a kill of the calling proc is deferred.  The
+	 * waits below park, and a caller unwound out of one would never
+	 * reach the xtc_sup_stop and the halt: no second shutdown is
+	 * admitted, so the app would run on with its children half asked.
+	 * A child that ends the procs it owns when it is asked does exactly
+	 * that to a request proc that called this. */
+	masked = !xtc_pid_is_none(self) && xtc_mask_enter() == XTC_OK;
 
 	(void)__os_clock_mono(&t0);
 	memset(&r, 0, sizeof r);
@@ -457,6 +464,11 @@ xtc_app_shutdown(xtc_app_t *a, int64_t drain_ns, int64_t force_ns,
 	 * landing after its run ended would stick to its next run. */
 	if (r.n_survivors > 0 || a->owns_loop || a->exec != NULL)
 		__app_halt(a);
+	/* A kill latched meanwhile unwinds the caller here: the shutdown
+	 * is complete and its report written, but the call does not
+	 * return. */
+	if (masked)
+		(void)xtc_mask_leave();
 	return r.n_survivors == 0 ? XTC_OK : XTC_E_AGAIN;
 }
 
