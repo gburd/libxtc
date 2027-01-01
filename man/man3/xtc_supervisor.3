@@ -45,6 +45,18 @@ them, observes failures, and restarts them per the configured
 strategy.  Failures isolate to children; the supervisor's own
 liveness is independent of any single child.
 .Pp
+A child that faults
+.Pq Dv SIGSEGV , SIGBUS , SIGFPE , No or Dv SIGILL
+ends the whole process, as in any C program, until
+.Fn xtc_fault_guard_install
+.Pq Xr xtc_proc 3
+has been called, which libxtc does not do by itself.
+With the guard the child alone dies, and the supervisor sees it die with the signal
+.Pq Dv XTC_DOWN_KIND_SIGNAL
+and restarts it by the strategy.
+Each thread that runs a loop must make the call; making it first in each
+child covers every loop that runs one.
+.Pp
 .Sy Strategies
 control which children get restarted on a child crash:
 .Bl -tag -width "simple_one_for_one" -offset indent

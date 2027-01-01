@@ -42,7 +42,9 @@ cleanup is *automatic*. libxtc provides both:
   program down: libxtc's fault guard unwinds that one process to its
   recovery point and reports a `DOWN`, while a fault inside a critical
   section deliberately escalates (some invariants must not be limped
-  past). See the contained-fault recipe in
+  past). The guard is opt-in: without `xtc_fault_guard_install`,
+  called on each loop thread, such a fault ends the program
+  ([Supervision]({{ '/guide/04-supervision/' | relative_url }})). See the contained-fault recipe in
   [Debugging]({{ '/guide/debugging/' | relative_url }}).
 - **Automatic resource cleanup.** When a process exits -- cleanly or by
   crashing -- the resources it registered (file descriptors, buffers,
