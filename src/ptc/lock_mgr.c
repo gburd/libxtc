@@ -567,7 +567,8 @@ static void __promote_waiters_locked(xtc_lockmgr_t *m, struct lock_obj *o);
 /*
  * Get mode on o for locker, waiting up to timeout_ns.  The caller holds
  * p->lock, which a wait drops.  When the call waited and returns XTC_OK,
- * *waited is the entry it was granted; it is left alone otherwise.
+ * *waited is the entry it was granted.  XTC_OK without a wait leaves it
+ * alone, and after an error it may point to an entry that is gone.
  */
 static int
 __do_acquire_locked(xtc_lockmgr_t *m, struct lock_partition *p,
@@ -1114,6 +1115,17 @@ __upgrade_finish_locked(xtc_lockmgr_t *m, struct lock_partition *p,
 {
 	struct lock_entry *held;
 
+#if XTC_DST_BUG(XTC_DST_BUG_UPGRADE_DROPS_SECOND)
+	int n = 0;
+
+	(void)id;
+	for (held = o->granted; held != NULL; held = held->next)
+		if (held->locker == e->locker && held->owned && n++ == 1)
+			break;
+	if (held != NULL)
+		__release_entry_locked(m, p, o, held);
+	return;
+#endif
 	for (held = o->granted; held != NULL; held = held->next)
 		if (held->id == id)
 			break;

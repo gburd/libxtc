@@ -467,7 +467,8 @@ one proc or thread could not meet it.
 
 An upgrade now raises the very lock it was called for, and drops the one
 it waited with.  `test_lockmgr` (`/m13/lockmgr/upgrade_shared_locker`)
-covers it, and two upgrades of one lock at once.
+covers it, and two upgrades of one lock at once.  `test_sim_lockmgr`
+covers it on a seeded schedule, with planted bug 309.
 
 ## FIXED (main): releasing another locker's locks could leave an exclusive lock with two holders
 

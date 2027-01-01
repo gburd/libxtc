@@ -115,11 +115,14 @@ typedef enum xtc_lock_detect_mode {
 } xtc_lock_detect_mode_t;
 
 /* NB: XTC_LOCK_DETECT_ON_BLOCK looks for a deadlock only when a request
- * blocks.  When two procs of one locker wait at the same time, a grant to
- * the one can close a cycle through the other, and that deadlock is found
- * only when some later request blocks.  Use XTC_LOCK_DETECT_PERIODIC, or
- * call xtc_lockmgr_check_deadlocks as well, if a locker can have more than
- * one wait.  With one wait for each locker it cannot happen. */
+ * blocks.  While one proc of a locker waits, a lock that another proc of
+ * it is granted or upgrades can close a cycle through that wait, and that
+ * deadlock is found only when some later request blocks.  Use
+ * XTC_LOCK_DETECT_PERIODIC, or call xtc_lockmgr_check_deadlocks as well,
+ * if two procs can act for one locker at the same time.  With one proc for
+ * each locker it cannot happen.  XTC_LOCK_VICTIM_EXPIRE needs one of the
+ * two in any case: a deadline that passes during a deadlock makes no
+ * request block. */
 
 /* Creation options, size-first (docs/abi-stability.md): start from
  * XTC_LOCKMGR_OPTS_INIT.  Every field is optional; NULL opts means the
