@@ -28,9 +28,10 @@
  * async-signal-unsafe region (the allocator, a latch's internal lock).
  * The preemption timer handler must not do a signal-context involuntary
  * yield while it is > 0 (it defers).  __xtc_unsafe_enter/leave bracket
- * such a region; __xtc_unsafe_depth reads the current depth (also used
- * by the fault handler so a SIGSEGV inside malloc does not unwind out of
- * a corrupt arena).
+ * such a region; __xtc_unsafe_depth reads the current depth.  The fault
+ * handler uses it too, so a fault inside the allocator or under a library
+ * lock is not contained, and so does the crash dump, whose listing of the
+ * loops and procs then waits on none of those locks.
  *
  * PUBLIC: void __xtc_unsafe_enter __P((void));
  * PUBLIC: void __xtc_unsafe_leave __P((void));

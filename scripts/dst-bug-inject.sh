@@ -121,6 +121,7 @@ write_cases() {
 		"291;test_sim_tnt;0;1;FAIL STOP: a stop requested before the run did not stop it" \
 		"297;test_sim_composition;0;0;INV1 monitors fire" \
 		"298;test_sim_composition;0;0;INV2 links fire" \
+		"299;test_sim_down_kind;0;1;a fault under a library lock was contained" \
 		"300;test_sim_lrlock;0;0;a fiber yielded holding an internal lock" \
 		"68;test_sim_offloop_wait;0;0;a timed wait off a fiber did not return at once" \
 		"72;test_sim_sqlxtc_uniq;1;1;UNIQUE: value [0-9]+ \\([0-9]+ bytes\\) is held by ([2-9]|[1-9][0-9]+) rows" \
@@ -207,6 +208,8 @@ write_cases() {
 #               gone and sends no DOWN -> every monitor fires exactly once
 # 298 LINK_UNREPORTED proc.c xtc_link returns XTC_OK for a peer that is gone
 #               -> every link that was made fires exactly once
+# 299 FAULT_LOCKED proc.c the fault guard contains a fault raised under one of
+#               the library's own locks -> such a fault ends the process
 # 300 LRLOCK_YIELD_LOCKED lock_lr.c a writer waits for the readers with the
 #               thread's count of held locks raised -> no fiber yields
 #               holding an internal lock (the simulator's own check)
