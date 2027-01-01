@@ -7,6 +7,7 @@
 
 #include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <time.h>
 
@@ -1026,6 +1027,286 @@ test_grant_not_seen(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- which deadlocks are found, and who pays ----
+ *
+ * Every waiter is a proc on one loop, started in order, so the queues and
+ * the detector's view of them are the same on every run.  dl_driver runs
+ * one detector pass once they all wait, records it, and ends every wait.
+ */
+#define DL_MAX 1600
+struct dl_wait {
+	xtc_locker_t    l;
+	char            key[12];
+	xtc_lock_mode_t mode;
+	int             rc;      /* 1 while it waits */
+};
+static xtc_lockmgr_t *g_dl;
+static struct dl_wait g_dl_w[DL_MAX];
+static int g_dl_n;           /* waits filed by dl_want */
+static int g_dl_aborted;     /* what the pass reported */
+static int g_dl_rc[DL_MAX];  /* each wait's rc right after the pass */
+
+static void
+dl_open(xtc_lock_victim_policy_t victim, xtc_lock_victim_pick_fn fn)
+{
+	xtc_lockmgr_opts_t o = XTC_LOCKMGR_OPTS_INIT;
+
+	o.detect_mode = XTC_LOCK_DETECT_NONE;
+	o.n_partitions = 1;    /* the newest object is looked at first */
+	o.victim = victim;
+	o.victim_pick_fn = fn;
+	munit_assert_int(xtc_lockmgr_create(&o, &g_dl), ==, XTC_OK);
+	g_dl_n = 0;
+}
+
+static xtc_locker_t
+dl_locker(void)
+{
+	xtc_locker_t l;
+	munit_assert_int(xtc_lockmgr_id(g_dl, &l), ==, XTC_OK);
+	return l;
+}
+
+static void
+dl_hold(xtc_locker_t l, const char *key, xtc_lock_mode_t mode)
+{
+	munit_assert_int(xtc_lock_get(g_dl, l, key, strlen(key), mode, 0), ==,
+	    XTC_OK);
+}
+
+/* l will wait for key; the index of its wait. */
+static int
+dl_want(xtc_locker_t l, const char *key, xtc_lock_mode_t mode)
+{
+	struct dl_wait *w = &g_dl_w[g_dl_n];
+
+	munit_assert_int(g_dl_n, <, DL_MAX);
+	w->l = l;
+	w->mode = mode;
+	w->rc = 1;
+	(void)snprintf(w->key, sizeof w->key, "%s", key);
+	return g_dl_n++;
+}
+
+static void
+dl_waiter(void *arg)
+{
+	struct dl_wait *w = arg;
+	w->rc = xtc_lock_get(g_dl, w->l, w->key, strlen(w->key), w->mode, -1);
+}
+
+static void
+dl_driver(void *arg)
+{
+	int i, busy;
+	(void)arg;
+	while (xtc_lockmgr_n_waiting(g_dl) < g_dl_n)
+		(void)xtc_proc_sleep(100000);
+	g_dl_aborted = -1;
+	munit_assert_int(xtc_lockmgr_check_deadlocks(g_dl, &g_dl_aborted), ==,
+	    XTC_OK);
+	(void)xtc_proc_sleep(1000000);       /* the victims run */
+	for (i = 0; i < g_dl_n; i++)
+		g_dl_rc[i] = g_dl_w[i].rc;
+	do {
+		for (i = busy = 0; i < g_dl_n; i++) {
+			(void)xtc_lock_release_all(g_dl, g_dl_w[i].l);
+			busy += g_dl_w[i].rc == 1;
+		}
+		(void)xtc_proc_sleep(100000);
+	} while (busy);
+}
+
+static void
+dl_run(void)
+{
+	xtc_loop_t *loop = NULL;
+	int i;
+
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	for (i = 0; i < g_dl_n; i++)
+		munit_assert_int(xtc_proc_spawn(loop, dl_waiter, &g_dl_w[i],
+		    NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, dl_driver, NULL, NULL, NULL), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	xtc_lockmgr_destroy(g_dl);
+}
+
+/*
+ * T1 shares k1, T2 waits for it exclusively, T3 holds k2 and waits behind
+ * T2 to share k1, and T1 waits for k2.  No holder keeps T3 out, so a
+ * detector that looks at holders only sees no cycle, and none of the
+ * three ever ends.  T4, shared and queued between T2 and T3, could be
+ * granted as soon as T2 goes: it is on no cycle, and aborting it, which
+ * as the youngest it would be first for, would not help.
+ */
+static MunitResult
+test_deadlock_through_queue(const MunitParameter p[], void *d)
+{
+	xtc_locker_t t1, t2, t3, t4;
+	int w1, w2, w3, w4;
+	(void)p; (void)d;
+
+	dl_open(XTC_LOCK_VICTIM_YOUNGEST, NULL);
+	t1 = dl_locker(); t2 = dl_locker(); t3 = dl_locker();
+	(void)xtc_thrd_sleep_ns(1000000);
+	t4 = dl_locker();
+	dl_hold(t1, "k1", XTC_LOCK_S);
+	dl_hold(t3, "k2", XTC_LOCK_X);
+	w2 = dl_want(t2, "k1", XTC_LOCK_X);
+	w4 = dl_want(t4, "k1", XTC_LOCK_S);
+	w3 = dl_want(t3, "k1", XTC_LOCK_S);
+	w1 = dl_want(t1, "k2", XTC_LOCK_X);
+	dl_run();
+	munit_assert_int(g_dl_aborted, ==, 1);
+	munit_assert_int(g_dl_rc[w4], !=, XTC_E_DEADLK);
+	munit_assert_int((g_dl_rc[w1] == XTC_E_DEADLK) +
+	    (g_dl_rc[w2] == XTC_E_DEADLK) + (g_dl_rc[w3] == XTC_E_DEADLK), ==,
+	    1);
+	return MUNIT_OK;
+}
+
+/*
+ * B and C deadlock over b and c, A only waits for b, and A is the oldest,
+ * which the policy prefers.  A is on no cycle and must keep its lock and
+ * its wait, whether the search meets A or the cycle first.
+ */
+static MunitResult
+test_deadlock_bystander(const MunitParameter p[], void *d)
+{
+	static const char *keys[2][3] = { { "a", "b", "c" }, { "c", "b", "a" } };
+	xtc_locker_t a, b, c;
+	int i, wa, wb, wc;
+	(void)p; (void)d;
+
+	for (i = 0; i < 4; i++) {
+		const char **k = keys[i % 2];
+		dl_open(XTC_LOCK_VICTIM_OLDEST, NULL);
+		if (i / 2)
+			(void)dl_locker();       /* shift the locker IDs */
+		a = dl_locker();
+		(void)xtc_thrd_sleep_ns(1000000);
+		b = dl_locker(); c = dl_locker();
+		dl_hold(i % 2 ? c : b, i % 2 ? k[2] : k[1], XTC_LOCK_X);
+		dl_hold(i % 2 ? b : c, i % 2 ? k[1] : k[2], XTC_LOCK_X);
+		dl_hold(a, k[0], XTC_LOCK_X);
+		wa = dl_want(a, k[1], XTC_LOCK_X);
+		wb = dl_want(b, k[2], XTC_LOCK_X);
+		wc = dl_want(c, k[1], XTC_LOCK_X);
+		dl_run();
+		munit_assert_int(g_dl_aborted, ==, 1);
+		munit_assert_int(g_dl_rc[wa], !=, XTC_E_DEADLK);
+		munit_assert_int((g_dl_rc[wb] == XTC_E_DEADLK) +
+		    (g_dl_rc[wc] == XTC_E_DEADLK), ==, 1);
+	}
+	return MUNIT_OK;
+}
+
+/*
+ * 200 shared holders and 200 exclusive waiters on one lock make 40,000
+ * wait-for edges.  The detector kept 32,768 and dropped the rest without
+ * a word, here those of two lockers that deadlock over two other locks.
+ */
+static MunitResult
+test_deadlock_beside_crowd(const MunitParameter p[], void *d)
+{
+	xtc_locker_t a, b;
+	int i, wa, wb;
+	(void)p; (void)d;
+
+	dl_open(XTC_LOCK_VICTIM_DEFAULT, NULL);
+	a = dl_locker(); b = dl_locker();
+	dl_hold(a, "a", XTC_LOCK_X);
+	dl_hold(b, "b", XTC_LOCK_X);
+	wa = dl_want(a, "b", XTC_LOCK_X);
+	wb = dl_want(b, "a", XTC_LOCK_X);
+	for (i = 0; i < 200; i++)
+		dl_hold(dl_locker(), "hot", XTC_LOCK_S);
+	for (i = 0; i < 200; i++)
+		(void)dl_want(dl_locker(), "hot", XTC_LOCK_X);
+	dl_run();
+	munit_assert_int(g_dl_aborted, ==, 1);
+	munit_assert_int((g_dl_rc[wa] == XTC_E_DEADLK) +
+	    (g_dl_rc[wb] == XTC_E_DEADLK), ==, 1);
+	return MUNIT_OK;
+}
+
+/*
+ * A cycle of 1,500 lockers, searched from a proc.  The detector recursed
+ * once per locker and ran off a fiber's stack at about 800, and a custom
+ * picker was shown no more than 64 of the candidates.
+ */
+#define DL_RING 1500
+static int g_dl_nseen;
+
+static int
+dl_pick_last(const uint64_t *cand, int n, void *user)
+{
+	(void)cand; (void)user;
+	g_dl_nseen = n;
+	return n - 1;
+}
+
+static MunitResult
+test_deadlock_long_cycle(const MunitParameter p[], void *d)
+{
+	xtc_locker_t l;
+	char key[12];
+	int i, n_dead = 0;
+	(void)p; (void)d;
+
+	dl_open(XTC_LOCK_VICTIM_CUSTOM, dl_pick_last);
+	g_dl_nseen = 0;
+	for (i = 0; i < DL_RING; i++) {
+		l = dl_locker();
+		(void)snprintf(key, sizeof key, "o%d", i);
+		dl_hold(l, key, XTC_LOCK_X);
+		(void)snprintf(key, sizeof key, "o%d", (i + 1) % DL_RING);
+		(void)dl_want(l, key, XTC_LOCK_X);
+	}
+	dl_run();
+	munit_assert_int(g_dl_aborted, ==, 1);
+	munit_assert_int(g_dl_nseen, ==, DL_RING);
+	for (i = 0; i < DL_RING; i++)
+		n_dead += g_dl_rc[i] == XTC_E_DEADLK;
+	munit_assert_int(n_dead, ==, 1);
+	return MUNIT_OK;
+}
+
+/*
+ * Two deadlocks, and under XTC_LOCK_VICTIM_EXPIRE only one of them has a
+ * locker past its deadline.  That one is broken and the other left alone,
+ * in whichever order they are found.
+ */
+static MunitResult
+test_deadlock_expired_only(const MunitParameter p[], void *d)
+{
+	static const char *k[4] = { "a", "b", "c", "e" };
+	xtc_locker_t l[4];
+	int i, which;
+	(void)p; (void)d;
+
+	for (which = 0; which < 4; which++) {
+		dl_open(XTC_LOCK_VICTIM_EXPIRE, NULL);
+		for (i = 0; i < 4; i++) {
+			l[i] = dl_locker();
+			dl_hold(l[i], k[i], XTC_LOCK_X);
+		}
+		for (i = 0; i < 4; i++)
+			(void)dl_want(l[i], k[i ^ 1], XTC_LOCK_X);
+		munit_assert_int(xtc_lockmgr_id_set_timeout(g_dl, l[which], 0),
+		    ==, XTC_OK);
+		dl_run();
+		munit_assert_int(g_dl_aborted, ==, 1);
+		for (i = 0; i < 4; i++)
+			munit_assert_int(g_dl_rc[i], ==, i == which ?
+			    XTC_E_DEADLK : i == (which ^ 1) ? XTC_OK : 1);
+	}
+	return MUNIT_OK;
+}
+
 static char *ug_hows[] = { (char *)"release_all", (char *)"failchk",
 	(char *)"put", NULL };
 static MunitParameterEnum ug_params[] = {
@@ -1060,6 +1341,11 @@ static MunitTest tests[] = {
 	{ "/kill_then_release",          test_kill_then_release,          NULL, NULL, MUNIT_TEST_OPTION_NONE, km_params },
 	{ "/aborted_waiter_not_granted", test_aborted_waiter_not_granted, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/grant_not_seen",             test_grant_not_seen,             NULL, NULL, MUNIT_TEST_OPTION_NONE, ug_params },
+	{ "/deadlock_through_queue",     test_deadlock_through_queue,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/deadlock_bystander",         test_deadlock_bystander,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/deadlock_beside_crowd",      test_deadlock_beside_crowd,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/deadlock_long_cycle",        test_deadlock_long_cycle,        NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/deadlock_expired_only",      test_deadlock_expired_only,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = { "/m13/lockmgr", tests, NULL, 1, MUNIT_SUITE_OPTION_NONE };

@@ -1145,4 +1145,21 @@
  */
 #define XTC_DST_BUG_UNSEENGRANT 301
 
+/*
+ * 302 NOQUEUEEDGE: the deadlock detector follows a wait to the lockers
+ * that hold the lock and not to the waiter queued ahead of it, so a
+ * deadlock that closes through a queue is never found
+ * (test_sim_lockmgr: "a deadlock through the queue was not found").
+ */
+#define XTC_DST_BUG_NOQUEUEEDGE 302
+
+/*
+ * 303 VICTIM_PASTCYCLE: the detector picks its victim on the whole path
+ * of its search, which starts outside the cycle when a locker that only
+ * waits for the deadlocked ones was looked at first, so that bystander
+ * can lose its locks (test_sim_lockmgr: "the victim was not on the
+ * cycle").
+ */
+#define XTC_DST_BUG_VICTIM_PASTCYCLE 303
+
 #endif /* XTC_DST_INJECT_H */

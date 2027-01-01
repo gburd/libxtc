@@ -147,6 +147,8 @@ write_cases() {
 		"65;test_sim_lrlock;0;0;a write was lost .* when the oplog could not grow" \
 		"251;test_sim_lockmgr;0;0;a lock released before its aborted waiter ran was lost" \
 		"301;test_sim_lockmgr;0;0;a wait granted and then released for its locker returned the lock" \
+		"302;test_sim_lockmgr;0;0;a deadlock through the queue was not found" \
+		"303;test_sim_lockmgr;0;0;the victim was not on the cycle" \
 		"252;test_sim_lwlock;0;0;a fiber saw another fiber's hold as its own" \
 		"60;test_sim_sup_child;0;1;a child ran before the one before it was up" \
 		"61;test_sim_sup_child;0;1;a nested supervisor's give-up did not reach its parent" \
@@ -498,6 +500,10 @@ write_cases() {
 #               that has not run yet -> the lock goes to the next locker
 # 301 UNSEENGRANT lock_mgr.c a release for another locker frees a grant its
 #               waiter has not seen -> one holder of an exclusive lock
+# 302 NOQUEUEEDGE lock_mgr.c the deadlock detector looks at holders only
+#               -> a deadlock that closes through a queue is found
+# 303 VICTIM_PASTCYCLE lock_mgr.c the victim may be any locker the search
+#               passed -> the victim is on the cycle
 # 252 LWHELD lock_lw.c the lwlock held-list is keyed by the thread again
 #               -> a fiber sees and releases only its own holds
 # 60 SUP_WAIT_SKIP sup.c wait_children does not wait for a server/sup child
