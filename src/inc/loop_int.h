@@ -63,8 +63,8 @@ struct xtc_task {
 	 * by the scheduler when loop->yield_budget_ns > 0.  xtc_yield_check
 	 * compares against it; 0 means not yet recorded this quantum. */
 	int64_t      run_start_ns;
-	/* The time bound between two polls had passed when this task's last
-	 * run ended, so its next run may be long too (loop.c). */
+	/* This task's last run took as long as the time bound between two
+	 * polls, so its next one may too (loop.c). */
 	int          ran_long;
 	/* Pinned tasks run only on their home loop -- they go on the
 	 * owner-only FIFO, never the stealable deque.  Used for explicit
@@ -486,14 +486,20 @@ struct xtc_loop {
 	 * without blocking, after IO_FAIRNESS_QUANTUM runs or about
 	 * IO_FAIRNESS_NS, whichever comes first (loop.c __poll_due).
 	 *
-	 * poll_ns is when the last poll ended; under the simulator it is the
-	 * virtual time spent inside runs since then, because the virtual
-	 * clock also jumps between runs.  poll_slow is above 0 while some
-	 * runs are long, so that the clock is read after each (loop.c
-	 * __poll_done). */
+	 * poll_ns is when the last poll ended, and poll_look when the clock
+	 * was last read after a run.  Under the simulator both are on a clock
+	 * that counts only the virtual time inside runs, because the virtual
+	 * clock also jumps between them.  poll_slow is above 0 while some
+	 * runs are long, so that the clock is read after each.
+	 *
+	 * poll_turn is how many runs after a poll it takes until all that was
+	 * queued then has had its turn.  Another poll before that would pile
+	 * up work in front of what a timer or a message wakes next. */
 	unsigned int     runs_since_poll;
+	unsigned int     poll_turn;
 	int              poll_slow;
 	int64_t          poll_ns;
+	int64_t          poll_look;
 
 	/* --- sched (fix155): owner-written, kept off the producer-written
 	 * inbox line ---

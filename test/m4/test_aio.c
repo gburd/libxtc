@@ -815,6 +815,161 @@ test_aio_busy_wide(const MunitParameter p[], void *d)
 #endif
 	return MUNIT_OK;
 }
+
+/*
+ * A loop that is merely busy: SERVED_CONNS connections always have a
+ * request waiting, each request computes for g_sv_work, and no fiber
+ * yields.  A due timer, and a message and its reply, must wait for about
+ * one poll's worth of requests (16) and not for every connection there is.
+ * They waited for all of them while the loop polled whenever 1 ms had
+ * passed, because each poll then queued more work than had been done since
+ * the last one.
+ *
+ * Counted in requests that start while the sleeper's timer is due or the
+ * message is under way, so a slow host does not matter.  With requests of
+ * 1 ms each run alone is as long as the loop's time bound.
+ */
+#define SERVED_CONNS  64
+#define SERVED_STEPS  10
+#define SERVED_MAX    (SERVED_STEPS * 32)
+static int64_t g_sv_work, g_sv_due;
+static int g_sv_left, g_sv_late, g_sv_bad;
+static xtc_pid_t g_sv_ping, g_sv_pong;
+
+static void
+served_conn(void *arg)
+{
+	int *fd = g_wide_pipe[(int)(intptr_t)arg];
+	int64_t t0, start = xtc_clock_mono();
+	uint32_t rev;
+	char c;
+
+	while (g_sv_left > 0 && xtc_clock_mono() - start < BUSY_BOUND_NS) {
+		if (xtc_proc_wait_fd(fd[0], XTC_IO_READABLE, -1, &rev) !=
+		    XTC_OK || read(fd[0], &c, 1) != 1) {
+			g_sv_bad++;
+			return;
+		}
+		t0 = xtc_clock_mono();
+		if (g_sv_due != 0 && t0 >= g_sv_due)
+			g_sv_late++;
+		while (xtc_clock_mono() - t0 < g_sv_work)
+			;
+		if (write(fd[1], "x", 1) != 1)
+			g_sv_bad++;
+	}
+}
+
+static void
+served_sleeper(void *arg)
+{
+	int i;
+	(void)arg;
+	(void)xtc_proc_sleep(5 * 1000 * 1000);   /* all have run once */
+	for (i = 0; i < SERVED_STEPS; i++) {
+		g_sv_due = xtc_clock_mono() + 1000 * 1000;
+		(void)xtc_proc_sleep(1000 * 1000);
+		g_sv_due = 0;
+	}
+	g_sv_left--;
+}
+
+static void
+served_pong(void *arg)
+{
+	void *m;
+	size_t n;
+	int i;
+	(void)arg;
+	for (i = 0; i < SERVED_STEPS; i++) {
+		if (xtc_recv(&m, &n, -1) != XTC_OK) {
+			g_sv_bad++;
+			break;
+		}
+		xtc_free(m);
+		if (xtc_send(g_sv_ping, "x", 1) != XTC_OK)
+			g_sv_bad++;
+	}
+}
+
+static void
+served_ping(void *arg)
+{
+	void *m;
+	size_t n;
+	int i;
+	(void)arg;
+	g_sv_ping = xtc_self();
+	(void)xtc_proc_sleep(5 * 1000 * 1000);
+	for (i = 0; i < SERVED_STEPS; i++) {
+		g_sv_due = xtc_clock_mono();
+		if (xtc_send(g_sv_pong, "x", 1) != XTC_OK ||
+		    xtc_recv(&m, &n, -1) != XTC_OK) {
+			g_sv_bad++;
+			break;
+		}
+		g_sv_due = 0;
+		xtc_free(m);
+		(void)xtc_proc_sleep(1000 * 1000);
+	}
+	g_sv_left--;
+}
+
+/* Ten timers, or ten messages with a reply, at each length of request. */
+static void
+served_case(int msg)
+{
+	static const int64_t work[2] = { 100 * 1000, 1000 * 1000 };
+	xtc_loop_t *loop;
+	int i, k;
+
+	for (k = 0; k < 2; k++) {
+		g_sv_work = work[k];
+		g_sv_left = 1;
+		g_sv_due = g_sv_late = g_sv_bad = 0;
+		munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+		for (i = 0; i < SERVED_CONNS; i++) {
+			munit_assert_int(pipe(g_wide_pipe[i]), ==, 0);
+			munit_assert_int((int)write(g_wide_pipe[i][1], "x", 1),
+			    ==, 1);
+			munit_assert_int(xtc_proc_spawn(loop, served_conn,
+			    (void *)(intptr_t)i, NULL, NULL), ==, XTC_OK);
+		}
+		if (msg)
+			munit_assert_int(xtc_proc_spawn(loop, served_pong,
+			    NULL, NULL, &g_sv_pong), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(loop, msg ? served_ping :
+		    served_sleeper, NULL, NULL, NULL), ==, XTC_OK);
+		munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+		xtc_loop_destroy(loop);
+		for (i = 0; i < SERVED_CONNS; i++) {
+			close(g_wide_pipe[i][0]);
+			close(g_wide_pipe[i][1]);
+		}
+		munit_logf(MUNIT_LOG_INFO, "%d us: %d %s waited for %d "
+		    "requests", (int)(g_sv_work / 1000), SERVED_STEPS,
+		    msg ? "messages with a reply" : "timers", g_sv_late);
+		munit_assert_int(g_sv_left, ==, 0);
+		munit_assert_int(g_sv_bad, ==, 0);
+		munit_assert_int(g_sv_late, <=, SERVED_MAX);
+	}
+}
+
+static MunitResult
+test_aio_busy_served_timer(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	served_case(0);
+	return MUNIT_OK;
+}
+
+static MunitResult
+test_aio_busy_served_msg(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	served_case(1);
+	return MUNIT_OK;
+}
 #endif
 
 /*
@@ -2417,6 +2572,8 @@ static MunitTest tests[] = {
 	{ "/badfd_offload",     test_aio_badfd_offload,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #if !defined(_WIN32)
 	{ "/busy_wide",         test_aio_busy_wide,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/busy_served_timer", test_aio_busy_served_timer, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/busy_served_msg",   test_aio_busy_served_msg,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 #if defined(__linux__)
 	{ "/space",             test_aio_space,             NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

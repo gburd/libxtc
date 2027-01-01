@@ -86,9 +86,10 @@ typedef void (*xtc_timer_fn)(void *user);
  * xtc_blocking_run defers a kill until fn returns: wait for it.
  *
  * xtc_loop_run polls for I/O and fires due timers when its run queue is
- * empty, and while tasks keep it busy after 64 runs or about 1 ms,
- * whichever comes first.  It never interrupts a run, so a completion, a
- * ready fd, or a due timer waits at least for the run in progress.
+ * empty.  While tasks keep it busy it does so after 64 runs, sooner when
+ * they take long, and at once after a run of 1 ms or more that yields
+ * (xtc_loop(3)).  It never interrupts a run, so a completion, a ready fd,
+ * or a due timer waits at least for the run in progress.
  *
  * NB: a proc parked on a synchronization object (xtc_notify_wait,
  * xtc_sem_acquire, xtc_amutex_lock, an xtc_arwlock, xtc_barrier_wait,

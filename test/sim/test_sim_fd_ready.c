@@ -25,6 +25,10 @@
  *           be served when the run they came due in ends, or, where runs
  *           are shorter than the loop's 1 ms bound, within that bound
  *           and one run.
+ *   SERVED  (a run of its own, one loop) 64 connections that are always
+ *           ready, each served for a seeded time, and no proc yields.  A
+ *           due timer, and a message and its reply, must wait for about
+ *           one poll's worth of them (16), not for all.
  *
  * Every seed runs twice and must replay (the wake times, the order, the
  * scheduler state hash).  Planted bugs (src/inc/xtc_dst_inject.h):
@@ -34,6 +38,8 @@
  *                         take, so BUSY is served up to 64 runs late.
  *  311 POLL_AFTER_REQUEUE the computing proc runs once more before what
  *                         the poll woke.
+ *  313 POLL_PILES_UP      the loop polls by time although the last poll's
+ *                         work is still queued, so SERVED waits for all.
  *
  * Usage: test_sim_fd_ready [base [count]]
  */
@@ -315,6 +321,139 @@ busy_one(uint64_t seed, uint64_t *out)
 	return 1;
 }
 
+/* SERVED: connections that are always ready, and a sleeper or a pair of
+ * procs that message each other. */
+#define SERVED_CONNS 64
+#define SERVED_WAIT  34   /* requests: two polls' worth, and two */
+static struct {
+	int fd[SERVED_CONNS][2];
+	int64_t run_ns;
+	int64_t timer_late, msg_took; /* the worst of BUSY_ROUNDS */
+	xtc_pid_t ping, pong;
+	int left;
+	long runs;
+} g_s;
+
+static void
+served_conn(void *arg)
+{
+	int fd = g_s.fd[(int)(intptr_t)arg][0];
+	uint32_t rev;
+	(void)xtc_sim_fd_ready_at(fd, xtc_clock_mono(), XTC_IO_READABLE);
+	while (g_s.left > 0 && g_s.runs < 100000) {
+		(void)xtc_proc_wait_fd(fd, XTC_IO_READABLE, -1, &rev);
+		xtc_sim_clock_advance(g_s.run_ns);
+		g_s.runs++;
+	}
+	(void)xtc_sim_fd_ready_at(fd, 0, 0);
+}
+
+static void
+served_sleeper(void *arg)
+{
+	int64_t due, late, ns;
+	int i;
+	(void)arg;
+	for (i = 0; i < BUSY_ROUNDS; i++) {
+		ns = 1 + (int64_t)xtc_sim_rand(30 * MS);
+		due = xtc_clock_mono() + ns;
+		(void)xtc_proc_sleep(ns);
+		late = xtc_clock_mono() - due;
+		if (i > 0 && late > g_s.timer_late)
+			g_s.timer_late = late;
+	}
+	g_s.left--;
+}
+
+static void
+served_pong(void *arg)
+{
+	void *m;
+	size_t n;
+	int i;
+	(void)arg;
+	for (i = 0; i < BUSY_ROUNDS; i++) {
+		if (xtc_recv(&m, &n, -1) != XTC_OK)
+			return;
+		xtc_free(m);
+		(void)xtc_send(g_s.ping, "x", 1);
+	}
+}
+
+static void
+served_ping(void *arg)
+{
+	void *m;
+	size_t n;
+	int64_t t0;
+	int i;
+	(void)arg;
+	g_s.ping = xtc_self();
+	for (i = 0; i < BUSY_ROUNDS; i++) {
+		(void)xtc_proc_sleep(1 + (int64_t)xtc_sim_rand(30 * MS));
+		t0 = xtc_clock_mono();
+		(void)xtc_send(g_s.pong, "x", 1);
+		if (xtc_recv(&m, &n, -1) != XTC_OK)
+			return;
+		xtc_free(m);
+		if (i > 0 && xtc_clock_mono() - t0 > g_s.msg_took)
+			g_s.msg_took = xtc_clock_mono() - t0;
+	}
+	g_s.left--;
+}
+
+/* One SERVED run.  0, or 1 after saying what failed. */
+static int
+served_one(uint64_t seed, uint64_t *out)
+{
+	xtc_exec_t *e = NULL;
+	xtc_loop_t *l;
+	int64_t bound;
+	const char *what = NULL;
+	int i, rc;
+
+	memset(&g_s, 0, sizeof g_s);
+	/* 50 us to 2 ms, on both sides of the loop's 1 ms bound. */
+	g_s.run_ns = (int64_t)(50 + (seed >> 8) % 1950) * 1000;
+	g_s.left = 2;
+	bound = SERVED_WAIT * g_s.run_ns;
+	for (i = 0; i < SERVED_CONNS; i++)
+		if (pipe(g_s.fd[i]) != 0)
+			return 1;
+	if (xtc_exec_create(&(xtc_exec_opts_t){
+	    .size = sizeof(xtc_exec_opts_t), .n_loops = 1 }, &e) != XTC_OK)
+		return 1;
+	l = xtc_exec_loop(e, 0);
+	for (i = 0; i < SERVED_CONNS; i++)
+		(void)xtc_proc_spawn(l, served_conn, (void *)(intptr_t)i, NULL,
+		    NULL);
+	(void)xtc_proc_spawn(l, served_sleeper, NULL, NULL, NULL);
+	(void)xtc_proc_spawn(l, served_pong, NULL, NULL, &g_s.pong);
+	(void)xtc_proc_spawn(l, served_ping, NULL, NULL, NULL);
+	rc = xtc_sim_exec_run(e, seed, 2000000);
+	*out = xtc_sim_state_hash(e) ^ (uint64_t)g_s.timer_late * 31 ^
+	    (uint64_t)g_s.msg_took * 131 ^ (uint64_t)g_s.runs;
+	xtc_exec_destroy(e);
+	for (i = 0; i < SERVED_CONNS; i++) {
+		(void)close(g_s.fd[i][0]);
+		(void)close(g_s.fd[i][1]);
+	}
+	if (rc != XTC_OK || g_s.left != 0)
+		what = "the busy loop's run did not finish";
+	else if (g_s.timer_late > bound)
+		what = "a busy loop held a timer";
+	else if (g_s.msg_took > bound)
+		what = "a busy loop held a message";
+	if (what == NULL)
+		return 0;
+	printf("  seed 0x%016llx: FAIL %s (rc=%d, %lld us per request: timer "
+	    "%lld us late, message and reply %lld us, bound %lld us)\n",
+	    (unsigned long long)seed, what, rc, (long long)(g_s.run_ns / 1000),
+	    (long long)(g_s.timer_late / 1000),
+	    (long long)(g_s.msg_took / 1000), (long long)(bound / 1000));
+	return 1;
+}
+
 int
 main(int argc, char **argv)
 {
@@ -350,6 +489,13 @@ main(int argc, char **argv)
 			printf("  seed 0x%016llx: FAIL busy replay diverged\n",
 			    (unsigned long long)seed);
 			fails++;
+		} else if (served_one(seed, &d1) != 0 ||
+		    served_one(seed, &d2) != 0) {
+			fails++;
+		} else if (d1 != d2) {
+			printf("  seed 0x%016llx: FAIL served replay diverged\n",
+			    (unsigned long long)seed);
+			fails++;
 		}
 	}
 	if (fails == 0) {
@@ -358,7 +504,8 @@ main(int argc, char **argv)
 		       "time in due order with mail queued, a late waiter sees "
 		       "the level, a moved fence wakes late, a withdrawn one "
 		       "times out, and a compute fiber holds neither an fd "
-		       "nor a timer past its own run, all replay\n",
+		       "nor a timer past its own run, nor a busy loop a "
+		       "timer or a message, all replay\n",
 		    n, N_JOBS);
 		return 0;
 	}

@@ -106,13 +106,14 @@ The task is waiting on a wakeup; do not run it again until either
 its waker fires or the timer / fd it parked on becomes ready.
 .El
 .Pp
-The loop polls for I/O and fires due timers when its run queue is empty,
-and, while tasks keep it busy, after 64 runs or about 1 ms, whichever
-comes first.
+The loop polls for I/O and fires due timers when its run queue is empty.
+While tasks keep it busy it does so after 64 runs; once about 1 ms has
+passed, as soon as every task that was queued at the last poll has had
+its turn; and at once after a run of 1 ms or more that ends in a yield.
 It never interrupts a run, so a completed file operation, a ready fd, or
 a due timer waits for the run that is in progress, and then for the
 tasks already queued ahead of the one it wakes.
-A task that yields after such a 1 ms is itself queued behind what the
+A task that yields after such a long run is itself queued behind what the
 poll woke, if both are pinned or both are migratable: the loop takes
 pinned and migratable tasks in turn, so of many tasks of the other kind
 one runs after each of its runs.
