@@ -121,6 +121,7 @@ write_cases() {
 		"291;test_sim_tnt;0;1;FAIL STOP: a stop requested before the run did not stop it" \
 		"297;test_sim_composition;0;0;INV1 monitors fire" \
 		"298;test_sim_composition;0;0;INV2 links fire" \
+		"300;test_sim_lrlock;0;0;a fiber yielded holding an internal lock" \
 		"68;test_sim_offloop_wait;0;0;a timed wait off a fiber did not return at once" \
 		"72;test_sim_sqlxtc_uniq;1;1;UNIQUE: value [0-9]+ \\([0-9]+ bytes\\) is held by ([2-9]|[1-9][0-9]+) rows" \
 		"73;test_sim_sqlxtc_uniq;1;1;(UNIQUE: value [0-9]+ \\((49[89]|[5-9][0-9]{2}|[0-9]{4}) bytes\\) is held by|INDEX: value)" \
@@ -206,6 +207,9 @@ write_cases() {
 #               gone and sends no DOWN -> every monitor fires exactly once
 # 298 LINK_UNREPORTED proc.c xtc_link returns XTC_OK for a peer that is gone
 #               -> every link that was made fires exactly once
+# 300 LRLOCK_YIELD_LOCKED lock_lr.c a writer waits for the readers with the
+#               thread's count of held locks raised -> no fiber yields
+#               holding an internal lock (the simulator's own check)
 # 67 PART_SYSDROP proc.c the sim's partition cuts DOWN and link EXIT too
 #               -> a death across a cut still reaches its watcher
 # 68 SIM_OFFLOOP_WAIT sim.c a timed wait off a fiber reads the wall

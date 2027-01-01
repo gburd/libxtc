@@ -4930,16 +4930,20 @@ xtc_proc_recovery_disarm(void)
 void
 xtc_proc_critical_enter(void)
 {
-	if (__current_proc != NULL)
-		__current_proc->crit_depth++;
+	/* Re-anchored, as in xtc_mask_enter: a yield may fall between the
+	 * enter and the leave (an lrlock writer waits for the readers). */
+	struct xtc_proc *p = __proc_reanchor(__current_proc);
+	if (p != NULL)
+		p->crit_depth++;
 }
 
 /* PUBLIC: void xtc_proc_critical_leave __P((void)); */
 void
 xtc_proc_critical_leave(void)
 {
-	if (__current_proc != NULL && __current_proc->crit_depth > 0)
-		__current_proc->crit_depth--;
+	struct xtc_proc *p = __proc_reanchor(__current_proc);
+	if (p != NULL && p->crit_depth > 0)
+		p->crit_depth--;
 }
 
 /* PUBLIC: int __xtc_proc_crit_depth __P((void)); */

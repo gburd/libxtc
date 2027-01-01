@@ -6,6 +6,37 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.16): a second `xtc_lrlock` writer on a loop could block the loop for good
+
+`xtc_lrlock_publish` waits for the readers that are still in, and in a
+fiber it waits by giving the loop back.  The writer held a
+`pthread_mutex_t` meanwhile.  A second writer on the same loop then
+blocked the loop's thread on that mutex, the first one never ran again to
+see that the readers had left, and the loop was gone for good.  Two more
+things followed from the same mutex: a process killed while it waited left
+the lock held, and a migratable one that moved to another loop unlocked
+the mutex on a thread that had not locked it, which POSIX leaves
+undefined.
+
+Found while fixing the faults of the entry on libxtc's own locks.
+Measured on 2.1.15: with a reader that leaves after 100 ms and two writers
+on one loop, the loop never ran again.
+
+The writer's lock is now an `xtc_amutex`: a fiber parks for it, and a
+plain thread blocks.  From `xtc_lrlock_write_begin` to
+`xtc_lrlock_write_end` the writer's process is in a critical section, so a
+fault there is no longer contained and ends the program, and a kill waits
+until the lock is released.  A fault or a kill there used to leave the
+lock held.  Both are the process's own and say nothing about its
+neighbours.  A write with no reader and no other writer went from 65 to
+103 ns on a 32-CPU x86-64 host; reads are unchanged.
+
+`test_lrlock` has two writers on one loop, a fault and a kill beside a
+waiting writer, and a writer that migrates while it waits.
+`test_sim_lrlock`'s readers now yield inside their read sections, which
+none did, so its writers wait; the simulator refuses a run in which a
+fiber yields holding an internal lock (planted as 300).
+
 ## FIXED (2.1.16): `xtc_monitor` and `xtc_link` could return `XTC_OK` and never report the death
 
 `xtc_monitor` and `xtc_link` looked the target up, and then put an entry
