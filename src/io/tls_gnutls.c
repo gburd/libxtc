@@ -54,7 +54,6 @@
  *	      xtc_tls_ctx_t   *ctx;
  *	      int              fd;
  *	      gnutls_session_t session;
- *	      int              handshake_done;
  *	      int              wants_read;
  *	      int              wants_write;
  *	  };
@@ -79,6 +78,9 @@
 #include <gnutls/gnutls.h>
 #include <gnutls/x509.h>
 
+#define XTC_TLS_SESS_TAG "xtg1"   /* marks this backend's saved sessions */
+#include "tls_common.h"
+
 /* -------------------------------------------------------------------------
  * Internal struct definitions.
  * ----------------------------------------------------------------------- */
@@ -90,6 +92,7 @@ struct xtc_tls_ctx {
 	gnutls_datum_t                   *alpn;         /* NULL if unset */
 	unsigned int                      alpn_count;
 	xtc_tls_verify_mode_t             verify;       /* resolved; never DEFAULT */
+	unsigned char                     trust[XTC_TLS_ID_LEN]; /* tls_common.h */
 	/*
 	 * Session resumption (2.5).  GnuTLS arms tickets per SESSION, not
 	 * per credentials object, so the ctx holds what xtc_tls_create
@@ -108,13 +111,12 @@ struct xtc_tls {
 	xtc_tls_ctx_t    *ctx;
 	int               fd;
 	gnutls_session_t  session;
-	int               handshake_done;
 	char             *hostname;      /* expected peer name; NULL = none */
+	struct xtc_tls_offer offer;      /* a CLIENT's saved session */
+	int               handshake_done;   /* ... and the peer verified */
 	int               wants_read;
 	int               wants_write;
 };
-
-#include "tls_common.h"   /* after struct xtc_tls: shared want-flag accessors */
 
 /* -------------------------------------------------------------------------
  * One-time library initialisation.  GnuTLS 3.3+ auto-initialises via a
@@ -293,6 +295,7 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 
 	c->role   = role;
 	c->verify = resolve_verify(role, opts);
+	xtc_tls_trust_id(c->trust, role, c->verify, opts);
 	c->priority = version_priority(vmin, vmax);
 	(void)pthread_mutex_init(&c->ticket_lock, NULL);
 	/*
@@ -363,6 +366,7 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	}
 
 done:
+	xtc_tls_trust_settle(c->trust, role, c->verify, opts);
 	*out = c;
 	return XTC_OK;
 
@@ -412,10 +416,9 @@ xtc_tls_ctx_destroy(xtc_tls_ctx_t *ctx)
  * measured on Debian 13), not this API's 80-byte name-plus-two-keys
  * unit, and gnutls_session_ticket_enable_server rejects a datum of any
  * other size: handing it 80 bytes made every handshake fail with
- * XTC_E_INTERNAL.  So ask the library rather than assume, and cap what
- * we can satisfy at the 64 key bytes a caller's unit carries.
+ * XTC_E_INTERNAL.  So ask the library rather than assume; what can be
+ * satisfied is capped at XTC_TLS_SEAL_LEN.
  */
-#define GNUTLS_TICKET_KEY_MAX  64
 
 static unsigned int
 gnutls_ticket_key_size(void)
@@ -452,6 +455,7 @@ gnutls_ticket_key_ready(xtc_tls_ctx_t *ctx)
 int
 xtc_tls_ctx_set_ticket_keys(xtc_tls_ctx_t *ctx, const void *keys, size_t len)
 {
+	unsigned char seal[XTC_TLS_SEAL_LEN];
 	gnutls_datum_t k;
 	unsigned int need;
 	void *copy;
@@ -475,20 +479,24 @@ xtc_tls_ctx_set_ticket_keys(xtc_tls_ctx_t *ctx, const void *keys, size_t len)
 	if (len != XTC_TLS_TICKET_KEY_LEN)
 		return XTC_E_NOSYS;
 	/*
-	 * Present exactly as many bytes as GnuTLS wants, taken from the key
-	 * material of the caller's unit: the 64 bytes after the 16-byte key
-	 * name, which are this API's encryption and MAC keys.  Two processes
-	 * given the same 80 bytes derive the same GnuTLS key, which is what
-	 * the shared-key case needs.  A GnuTLS that wanted more key than the
-	 * unit carries could not be served deterministically, so say so.
+	 * Present exactly as many bytes as GnuTLS wants, derived from the
+	 * caller's unit and the context's trust id.  Two processes with the
+	 * same unit and the same settings derive the same GnuTLS key, which
+	 * is what the shared-key case needs.  GnuTLS would resume a ticket
+	 * from a context with other settings and then fail the handshake, for
+	 * want of the certificate; under a different key it is unknown, and
+	 * the client gets a full handshake.  A GnuTLS that wanted more key
+	 * than is derived could not be served, so say so.
 	 */
 	if ((need = gnutls_ticket_key_size()) == 0)
 		return XTC_E_INTERNAL;
-	if (need > GNUTLS_TICKET_KEY_MAX)
+	if (need > sizeof seal)
 		return XTC_E_NOSYS;
 	if ((copy = gnutls_malloc(need)) == NULL)
 		return XTC_E_NOMEM;
-	memcpy(copy, (const unsigned char *)keys + 16, need);
+	xtc_tls_seal_key(ctx->trust, keys, seal);
+	memcpy(copy, seal, need);
+	xtc_tls_wipe(seal, sizeof seal);
 	k.data = copy;
 	k.size = need;
 	(void)__xtc_mtx_lock(&ctx->ticket_lock);
@@ -524,16 +532,18 @@ xtc_tls_session_get(const xtc_tls_t *tls, void *buf, size_t buflen,
 	*out_len = 0;
 	if (tls->session == NULL || tls->ctx == NULL)
 		return XTC_E_INVAL;
-	if (tls->ctx->role != XTC_TLS_CLIENT)
+	/* The tag below says what was checked, so nothing before it was. */
+	if (tls->ctx->role != XTC_TLS_CLIENT || !tls->handshake_done)
 		return XTC_E_NOTFOUND;
 	if (gnutls_session_get_data2(tls->session, &d) != GNUTLS_E_SUCCESS)
 		return XTC_E_NOTFOUND;
-	*out_len = d.size;
-	if (d.size > buflen) {
+	*out_len = XTC_TLS_SESS_TAG_LEN + (size_t)d.size;
+	if (*out_len > buflen) {
 		gnutls_free(d.data);
 		return XTC_E_RANGE;
 	}
-	memcpy(buf, d.data, d.size);
+	xtc_tls_offer_tag(&tls->offer, tls->ctx->trust, buf);
+	memcpy((unsigned char *)buf + XTC_TLS_SESS_TAG_LEN, d.data, d.size);
 	gnutls_free(d.data);
 	return XTC_OK;
 }
@@ -544,12 +554,23 @@ xtc_tls_session_set(xtc_tls_t *tls, const void *session, size_t len)
 	if (tls == NULL || session == NULL || len == 0)
 		return XTC_E_INVAL;
 	if (tls->session == NULL || tls->ctx == NULL ||
-	    tls->ctx->role != XTC_TLS_CLIENT || tls->handshake_done)
+	    tls->ctx->role != XTC_TLS_CLIENT)
 		return XTC_E_INVAL;
-	if (gnutls_session_set_data(tls->session, session, len) !=
-	    GNUTLS_E_SUCCESS)
-		return XTC_E_INVAL;
-	return XTC_OK;
+	return xtc_tls_offer_set(&tls->offer, session, len);
+}
+
+/* Start the handshake with the saved session, if this connection may use
+ * it (see struct xtc_tls_offer). */
+static void
+offer_session(struct xtc_tls *tls)
+{
+	const unsigned char *p;
+	size_t len = 0;
+
+	p = xtc_tls_offer_take(&tls->offer, tls->ctx->trust, &len);
+	if (p != NULL)
+		(void)gnutls_session_set_data(tls->session, p, len);
+	xtc_tls_offer_drop(&tls->offer);
 }
 
 /* -------------------------------------------------------------------------
@@ -573,7 +594,6 @@ xtc_tls_create(xtc_tls_ctx_t *ctx, int fd, xtc_tls_t **out)
 
 	t->ctx            = ctx;
 	t->fd             = fd;
-	t->handshake_done = 0;
 	xtc_tls_clear_wants(t);
 
 	/* GNUTLS_NO_SIGNAL: send with MSG_NOSIGNAL, so a write to a peer
@@ -728,6 +748,7 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 	if (tls->hostname != NULL)
 		__os_free(tls->hostname);
 	tls->hostname = copy;
+	xtc_tls_offer_name(&tls->offer, copy);
 	return XTC_OK;
 }
 
@@ -748,6 +769,7 @@ xtc_tls_destroy(xtc_tls_t *tls)
 	if (tls->hostname != NULL)
 		__os_free(tls->hostname);
 	gnutls_deinit(tls->session);
+	xtc_tls_offer_drop(&tls->offer);
 	__os_free(tls);
 }
 
@@ -765,9 +787,10 @@ xtc_tls_handshake(xtc_tls_t *tls)
 
 	xtc_tls_clear_wants(tls);
 
+	if (!tls->offer.started)
+		offer_session(tls);
 	rc = gnutls_handshake(tls->session);
 	if (rc == GNUTLS_E_SUCCESS) {
-		tls->handshake_done = 1;
 		/*
 		 * GnuTLS does not fail the handshake on a bad peer cert by
 		 * default; verify explicitly when requested and map a bad
@@ -793,6 +816,7 @@ xtc_tls_handshake(xtc_tls_t *tls)
 			if (vr != GNUTLS_E_SUCCESS || status != 0)
 				return XTC_E_INTERNAL;
 		}
+		tls->handshake_done = 1;
 		return XTC_OK;
 	}
 

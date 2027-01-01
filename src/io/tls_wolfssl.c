@@ -65,6 +65,9 @@
 #include <wolfssl/ssl.h>
 #include <wolfssl/error-ssl.h>   /* SOCKET_ERROR_E, SOCKET_PEER_CLOSED_E */
 
+#define XTC_TLS_SESS_TAG "xtw1"   /* marks this backend's saved sessions */
+#include "tls_common.h"
+
 /* -------------------------------------------------------------------------
  * Internal struct definitions.
  * ----------------------------------------------------------------------- */
@@ -75,6 +78,7 @@ struct xtc_tls_ctx {
 	char            *alpn;   /* comma-joined protocol names; NULL if unset */
 	int              ticket_life;  /* session_tickets, seconds; 0 = off (2.5) */
 	int              has_cert;     /* cert_file AND key_file loaded */
+	unsigned char    trust[XTC_TLS_ID_LEN];   /* see tls_common.h */
 };
 
 
@@ -84,11 +88,10 @@ struct xtc_tls {
 	WOLFSSL        *ssl;
 	char           *hostname;   /* expected peer name; NULL = none */
 	int             hostname_applied;
+	struct xtc_tls_offer offer; /* a CLIENT's saved session */
 	int             wants_read;
 	int             wants_write;
 };
-
-#include "tls_common.h"   /* after struct xtc_tls: shared want-flag accessors */
 
 /* -------------------------------------------------------------------------
  * One-time library initialisation.
@@ -305,6 +308,8 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 		return rc;
 
 	c->role = role;
+	vm = resolve_verify(role, opts);
+	xtc_tls_trust_id(c->trust, role, vm, opts);
 
 	/* wolfSSL has no call outside its OpenSSL-compat layer that lowers
 	 * the maximum, so a maximum of TLS 1.2 picks the 1.2-only method.
@@ -387,7 +392,6 @@ done:
 	 * (and rejects an invalid one); REQUIRE adds FAIL_IF_NO_PEER_CERT,
 	 * REQUEST accepts a client that sends none -- the OpenSSL meaning.
 	 */
-	vm = resolve_verify(role, opts);
 	if (vm == XTC_TLS_VERIFY_NONE) {
 		wolfSSL_CTX_set_verify(c->ctx, WOLFSSL_VERIFY_NONE, NULL);
 	} else {
@@ -410,6 +414,7 @@ done:
 
 	/* Session resumption (2.5, report 29.5).  Off unless asked; after
 	 * `done:` so a NULL opts lands here too. */
+	xtc_tls_trust_settle(c->trust, role, vm, opts);
 	if ((rc = wolf_apply_resumption(c, opts)) != XTC_OK)
 		goto fail;
 
@@ -591,7 +596,9 @@ xtc_tls_session_get(const xtc_tls_t *tls, void *buf, size_t buflen,
 	*out_len = 0;
 	if (tls->ssl == NULL || tls->ctx == NULL)
 		return XTC_E_INVAL;
-	if (tls->ctx->role != XTC_TLS_CLIENT)
+	/* The tag below says what was checked, so nothing before it was. */
+	if (tls->ctx->role != XTC_TLS_CLIENT ||
+	    !wolfSSL_is_init_finished(tls->ssl))
 		return XTC_E_NOTFOUND;
 	if ((sess = wolfSSL_get1_session(tls->ssl)) == NULL)
 		return XTC_E_NOTFOUND;
@@ -600,48 +607,60 @@ xtc_tls_session_get(const xtc_tls_t *tls, void *buf, size_t buflen,
 		wolfSSL_SESSION_free(sess);
 		return XTC_E_NOTFOUND;
 	}
-	*out_len = (size_t)n;
-	if ((size_t)n > buflen) {
+	*out_len = XTC_TLS_SESS_TAG_LEN + (size_t)n;
+	if (*out_len > buflen) {
 		wolfSSL_SESSION_free(sess);
 		return XTC_E_RANGE;
 	}
-	p = buf;
+	xtc_tls_offer_tag(&tls->offer, tls->ctx->trust, buf);
+	p = (unsigned char *)buf + XTC_TLS_SESS_TAG_LEN;
 	n = wolfSSL_i2d_SSL_SESSION(sess, &p);
 	wolfSSL_SESSION_free(sess);
 	if (n <= 0) {
 		*out_len = 0;
 		return XTC_E_NOTFOUND;
 	}
-	*out_len = (size_t)n;
 	return XTC_OK;
 }
 
 int
 xtc_tls_session_set(xtc_tls_t *tls, const void *session, size_t len)
 {
-	const unsigned char *p = session;
-	WOLFSSL_SESSION *sess;
-	int ok;
-
 	if (tls == NULL || session == NULL || len == 0 || len > INT_MAX)
 		return XTC_E_INVAL;
 	if (tls->ssl == NULL || tls->ctx == NULL ||
 	    tls->ctx->role != XTC_TLS_CLIENT)
 		return XTC_E_INVAL;
-	if ((sess = wolfSSL_d2i_SSL_SESSION(NULL, &p, (long)len)) == NULL)
-		return XTC_E_INVAL;
+	return xtc_tls_offer_set(&tls->offer, session, len);
+}
+
+/* Start the handshake with the saved session, if this connection may use
+ * it (see struct xtc_tls_offer). */
+static void
+offer_session(struct xtc_tls *tls)
+{
+	const unsigned char *p;
+	WOLFSSL_SESSION *sess;
+	size_t len = 0;
+
+	p = xtc_tls_offer_take(&tls->offer, tls->ctx->trust, &len);
+	if (p != NULL && (sess = wolfSSL_d2i_SSL_SESSION(NULL, &p,
+	    (long)len)) != NULL) {
 #if defined(OPENSSL_ALL) || defined(WOLFSSL_NGINX) || defined(WOLFSSL_HAPROXY)
-	/*
-	 * Offer the ticket with an empty session ID (RFC 5077, 3.4).  With
-	 * one in the hello, wolfSSL's TLS 1.2 client takes the server to
-	 * have resumed whenever the session holds a ticket, and fails the
-	 * handshake when the server could not open it and ran a full one.
-	 */
-	(void)wolfSSL_SESSION_set1_id(sess, (const unsigned char *)"", 0);
+		/*
+		 * Offer the ticket with an empty session ID (RFC 5077, 3.4).
+		 * With one in the hello, wolfSSL's TLS 1.2 client takes the
+		 * server to have resumed whenever the session holds a ticket,
+		 * and fails the handshake when the server could not open it
+		 * and ran a full one.
+		 */
+		(void)wolfSSL_SESSION_set1_id(sess, (const unsigned char *)"",
+		    0);
 #endif
-	ok = wolfSSL_set_session(tls->ssl, sess) == WOLFSSL_SUCCESS;
-	wolfSSL_SESSION_free(sess);
-	return ok ? XTC_OK : XTC_E_INVAL;
+		(void)wolfSSL_set_session(tls->ssl, sess);
+		wolfSSL_SESSION_free(sess);
+	}
+	xtc_tls_offer_drop(&tls->offer);
 }
 
 /* SNI context-selection callback + custom transport + client SNI host:
@@ -702,6 +721,7 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 	if (tls->hostname != NULL)
 		__os_free(tls->hostname);
 	tls->hostname = copy;
+	xtc_tls_offer_name(&tls->offer, copy);
 	return XTC_OK;
 }
 
@@ -742,6 +762,7 @@ xtc_tls_destroy(xtc_tls_t *tls)
 		__os_free(tls->hostname);
 	if (tls->ssl != NULL)
 		wolfSSL_free(tls->ssl);
+	xtc_tls_offer_drop(&tls->offer);
 	__os_free(tls);
 }
 
@@ -764,6 +785,8 @@ xtc_tls_handshake(xtc_tls_t *tls)
 	if (!tls->hostname_applied && (rc = apply_hostname(tls)) != XTC_OK)
 		return rc;
 
+	if (!tls->offer.started)
+		offer_session(tls);
 	tls_err_clear();
 	rc = wolfSSL_negotiate(tls->ssl);
 	if (rc == WOLFSSL_SUCCESS)
@@ -791,6 +814,8 @@ xtc_tls_read(xtc_tls_t *tls, void *buf, size_t buflen, size_t *out_n)
 	if (tls->ssl == NULL)
 		return XTC_E_INTERNAL;
 
+	if (!tls->offer.started)
+		offer_session(tls);
 	tls_err_clear();
 	rc = wolfSSL_read(tls->ssl, buf, (int)buflen);
 	if (rc > 0) {
@@ -821,6 +846,8 @@ xtc_tls_write(xtc_tls_t *tls, const void *buf, size_t buflen, size_t *out_n)
 	if (tls->ssl == NULL)
 		return XTC_E_INTERNAL;
 
+	if (!tls->offer.started)
+		offer_session(tls);
 	tls_err_clear();
 	rc = wolfSSL_write(tls->ssl, buf, (int)buflen);
 	if (rc > 0) {

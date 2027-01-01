@@ -26,12 +26,21 @@
  *
  *	Only wants_read / wants_write are referenced here, by name, so the
  *	middle (the library session handle) stays private to each backend.
+ *	A backend that resumes sessions also holds a struct xtc_tls_offer,
+ *	defined here, so it includes this header before its structs.
  */
 #ifndef XTC_TLS_COMMON_H
 #define XTC_TLS_COMMON_H
 
 #include "xtc_int.h"
 #include "xtc_tls.h"
+#ifndef XTC_TLS_NO_STRUCT
+#include "os_crypto.h"   /* __os_crypto_blake3, in every build */
+#include "os_sharp.h"    /* __os_rand_u64 */
+#include "os_time.h"     /* __os_clock_mono */
+#include "xtc_fs.h"
+#include <unistd.h>      /* getpid */
+#endif
 
 /*
  * The fd -> session table behind xtc_tls_by_fd (tls_fd.c).  Every
@@ -69,28 +78,272 @@ xtc_tls_alpn_wire_ok(const char *wire)
 /* Clear the would-block direction on a connection.  Called at the top
  * of every read / write / handshake so a fresh attempt does not report
  * a stale direction; the backend then sets wants_read / wants_write
- * directly when its native op reports it would block.  (The struct
- * xtc_tls in each backend must already be complete when this header is
- * included, since this touches the trailing wants_* fields.)
+ * directly when its native op reports it would block.  A macro, because
+ * the backend's struct xtc_tls holds a struct xtc_tls_offer from this
+ * header and so is not complete yet.
  *
- * Struct-dependent: a backend that keeps its own struct xtc_tls opaque
- * (tls_none.c, tls_schannel.c -- they define the wants accessors and
- * clear logic themselves) defines XTC_TLS_NO_STRUCT before including
- * this header to skip it and still get the struct-free stub macros. */
+ * A file that does not use these fields (tls_none.c, tls_schannel.c,
+ * tls_fd.c) defines XTC_TLS_NO_STRUCT before including this header, to
+ * skip this and the resumption helpers below. */
 #ifndef XTC_TLS_NO_STRUCT
-static inline void
-xtc_tls_clear_wants(struct xtc_tls *tls)
-{
-	tls->wants_read = 0;
-	tls->wants_write = 0;
-}
+#define xtc_tls_clear_wants(tls)                                          \
+	((void)((tls)->wants_read = 0, (tls)->wants_write = 0))
 #endif
+
+/* -------------------------------------------------------------------------
+ * What a resumed session may be trusted for.
+ *
+ * A resumed handshake carries no certificate, so nothing in it checks the
+ * peer again: the check that counts is the one the session was made
+ * under.  Each context therefore has a trust id, a hash of what decides
+ * whom it trusts and who it is, and a session is resumed only where the
+ * id is the same: a server context seals the id into its sessions or its
+ * ticket keys, and a client connection compares it before it offers a
+ * saved session.  The id comes from the files' contents, so processes
+ * with the same settings have the same one.  The platform's trust store
+ * is not in it.
+ * ----------------------------------------------------------------------- */
+#ifndef XTC_TLS_NO_STRUCT
+
+#define XTC_TLS_ID_LEN XTC_CRYPTO_BLAKE3_LEN
+
+/* id = H(id, H(data)). */
+static inline void
+xtc_tls_id_mix(unsigned char id[XTC_TLS_ID_LEN], const void *data, size_t len)
+{
+	unsigned char b[2 * XTC_TLS_ID_LEN];
+
+	memcpy(b, id, XTC_TLS_ID_LEN);
+	(void)__os_crypto_blake3(data, len, b + XTC_TLS_ID_LEN);
+	(void)__os_crypto_blake3(b, sizeof b, id);
+}
+
+/*
+ * Mix in the contents of a file.  Returns 0 if they cannot be had: the
+ * read failed, or the path is not a regular file.  A pipe is not opened
+ * at all, because its bytes are there once, for the TLS library.
+ */
+static inline int
+xtc_tls_id_mix_file(unsigned char id[XTC_TLS_ID_LEN], const char *path)
+{
+	xtc_fs_stat_t st = XTC_FS_STAT_INIT;
+	unsigned char buf[1024];
+	int64_t off = 0;
+	size_t got;
+	int fd, rc;
+
+	if (xtc_fs_stat(path, &st) != XTC_OK ||
+	    st.kind != XTC_FS_KIND_REGULAR ||
+	    xtc_fs_open(path, XTC_FS_READ, &fd) != XTC_OK)
+		return 0;
+	/* The last piece is always a short one, which marks the end. */
+	do {
+		rc = xtc_fs_pread(fd, buf, sizeof buf, off, &got);
+		xtc_tls_id_mix(id, buf, got);
+		off += (int64_t)got;
+	} while (rc == XTC_OK && got == sizeof buf);
+	(void)xtc_fs_close(fd);
+	return rc == XTC_OK;
+}
+
+/*
+ * Compute the trust id of a context with these options.  Call it before
+ * the TLS library reads the files, and xtc_tls_trust_settle after.  All
+ * zeros if a file's contents cannot be had.
+ */
+static inline void
+xtc_tls_trust_id(unsigned char id[XTC_TLS_ID_LEN], xtc_tls_role_t role,
+    xtc_tls_verify_mode_t vm, const xtc_tls_opts_t *opts)
+{
+	const char *f[3] = { NULL, NULL, NULL };
+	const char *dir = NULL;
+	unsigned char h[6];
+	int i;
+
+	if (opts != NULL) {
+		f[0] = opts->cert_file;
+		f[1] = opts->ca_file;
+		f[2] = opts->crl_file;
+		dir = opts->crl_dir;
+	}
+	h[0] = (unsigned char)role;
+	h[1] = (unsigned char)vm;
+	for (i = 0; i < 3; i++)
+		h[2 + i] = f[i] != NULL;
+	h[5] = dir != NULL;
+	memset(id, 0, XTC_TLS_ID_LEN);
+	xtc_tls_id_mix(id, h, sizeof h);
+	for (i = 0; i < 3; i++)
+		if (f[i] != NULL && !xtc_tls_id_mix_file(id, f[i])) {
+			memset(id, 0, XTC_TLS_ID_LEN);
+			return;
+		}
+	/* Its files are read at each verification, so only its name is a
+	 * setting. */
+	if (dir != NULL)
+		xtc_tls_id_mix(id, dir, strlen(dir));
+}
+
+/*
+ * Make id final, now that the library has read the files.  If they could
+ * not be hashed, or changed while the library read them, the id might not
+ * describe what was loaded, so the context gets one of its own: it still
+ * resumes its own sessions, and no other context's.
+ */
+static inline void
+xtc_tls_trust_settle(unsigned char id[XTC_TLS_ID_LEN], xtc_tls_role_t role,
+    xtc_tls_verify_mode_t vm, const xtc_tls_opts_t *opts)
+{
+	static const unsigned char none[XTC_TLS_ID_LEN];
+	unsigned char now[XTC_TLS_ID_LEN];
+	uint64_t own[3];
+	int64_t ns = 0;
+
+	xtc_tls_trust_id(now, role, vm, opts);
+	if (memcmp(now, id, sizeof now) == 0 &&
+	    memcmp(now, none, sizeof now) != 0)
+		return;
+	/* The pid and the clock, because a forked child draws the same
+	 * random numbers as its siblings. */
+	(void)__os_clock_mono(&ns);
+	own[0] = __os_rand_u64();
+	own[1] = (uint64_t)ns;
+	own[2] = (uint64_t)getpid();
+	xtc_tls_id_mix(id, own, sizeof own);
+}
+
+/* Overwrite secret bytes, in a way the compiler may not drop. */
+static inline void
+xtc_tls_wipe(void *p, size_t len)
+{
+	volatile unsigned char *b = p;
+
+	while (len-- > 0)
+		*b++ = 0;
+}
+
+/*
+ * The key a backend with no session id context seals its tickets with,
+ * from one caller's key unit (xtc_tls_ctx_set_ticket_keys): contexts that
+ * share the unit share the key only if they share the trust id too.
+ */
+#define XTC_TLS_SEAL_LEN (2 * XTC_TLS_ID_LEN)
+
+static inline void
+xtc_tls_seal_key(const unsigned char id[XTC_TLS_ID_LEN], const void *unit,
+    unsigned char out[XTC_TLS_SEAL_LEN])
+{
+	unsigned char b[XTC_TLS_ID_LEN + XTC_TLS_TICKET_KEY_LEN + 1];
+
+	memcpy(b, id, XTC_TLS_ID_LEN);
+	memcpy(b + XTC_TLS_ID_LEN, unit, XTC_TLS_TICKET_KEY_LEN);
+	b[sizeof b - 1] = 0;
+	(void)__os_crypto_blake3(b, sizeof b, out);
+	b[sizeof b - 1] = 1;
+	(void)__os_crypto_blake3(b, sizeof b, out + XTC_TLS_ID_LEN);
+	xtc_tls_wipe(b, sizeof b);
+}
+
+/*
+ * A client connection's half of resumption.  xtc_tls_session_get puts a
+ * tag in front of the backend's bytes: four characters that name the
+ * backend (XTC_TLS_SESS_TAG, which each one defines), then a hash of the
+ * context's trust id and the name the connection checked.
+ * xtc_tls_session_set keeps the bytes, and they are offered when the
+ * handshake starts if the tag is the one this connection would write.
+ * Not before, because xtc_tls_set_hostname may come after.
+ */
+#define XTC_TLS_SESS_TAG_LEN (4 + XTC_TLS_ID_LEN)
+
+struct xtc_tls_offer {
+	unsigned char  name[XTC_TLS_ID_LEN];   /* hash of the peer's name */
+	unsigned char *sess;                   /* tagged bytes, or NULL */
+	size_t         len;
+	int            started;                /* the handshake has begun */
+};
+
+/* Record the name xtc_tls_set_hostname was given (NULL = none).  One
+ * given after the handshake began was not checked, so it does not count. */
+static inline void
+xtc_tls_offer_name(struct xtc_tls_offer *o, const char *name)
+{
+	if (o->started)
+		return;
+	memset(o->name, 0, sizeof o->name);
+	if (name != NULL && name[0] != '\0')
+		xtc_tls_id_mix(o->name, name, strlen(name));
+}
+
+static inline void
+xtc_tls_offer_drop(struct xtc_tls_offer *o)
+{
+	if (o->sess == NULL)
+		return;
+	xtc_tls_wipe(o->sess, o->len);
+	__os_free(o->sess);
+	o->sess = NULL;
+}
+
+/* xtc_tls_session_set, once the connection is known to be a client's. */
+static inline int
+xtc_tls_offer_set(struct xtc_tls_offer *o, const void *session, size_t len)
+{
+	unsigned char *copy;
+	int rc;
+
+	if (o->started || len <= XTC_TLS_SESS_TAG_LEN ||
+	    memcmp(session, XTC_TLS_SESS_TAG, 4) != 0)
+		return XTC_E_INVAL;
+	if ((rc = __os_malloc(len, (void **)&copy)) != XTC_OK)
+		return rc;
+	memcpy(copy, session, len);
+	xtc_tls_offer_drop(o);
+	o->sess = copy;
+	o->len = len;
+	return XTC_OK;
+}
+
+/* Write the tag this connection puts on its sessions. */
+static inline void
+xtc_tls_offer_tag(const struct xtc_tls_offer *o,
+    const unsigned char trust[XTC_TLS_ID_LEN],
+    unsigned char out[XTC_TLS_SESS_TAG_LEN])
+{
+	unsigned char id[XTC_TLS_ID_LEN];
+
+	memcpy(id, trust, sizeof id);
+	xtc_tls_id_mix(id, o->name, sizeof o->name);
+	memcpy(out, XTC_TLS_SESS_TAG, 4);
+	memcpy(out + 4, id, sizeof id);
+}
+
+/*
+ * The backend bytes to offer, or NULL for a full handshake.  Called once,
+ * before the first operation that can start the handshake (a read or a
+ * write can); xtc_tls_offer_drop follows.
+ */
+static inline const unsigned char *
+xtc_tls_offer_take(struct xtc_tls_offer *o,
+    const unsigned char trust[XTC_TLS_ID_LEN], size_t *len)
+{
+	unsigned char tag[XTC_TLS_SESS_TAG_LEN];
+
+	o->started = 1;
+	if (o->sess == NULL)
+		return NULL;
+	xtc_tls_offer_tag(o, trust, tag);
+	if (memcmp(tag, o->sess, sizeof tag) != 0)
+		return NULL;
+	*len = o->len - sizeof tag;
+	return o->sess + sizeof tag;
+}
+#endif /* !XTC_TLS_NO_STRUCT */
 
 /*
  * The wants_read / wants_write accessors are identical in every
  * backend (they just read the trailing flags), so define them once.
- * A backend includes this header after its struct xtc_tls is complete
- * and then writes XTC_TLS_DEFINE_WANTS_ACCESSORS to emit both.
+ * A backend writes XTC_TLS_DEFINE_WANTS_ACCESSORS once its struct
+ * xtc_tls is complete, to emit both.
  */
 #define XTC_TLS_DEFINE_WANTS_ACCESSORS                                    \
 	int                                                              \

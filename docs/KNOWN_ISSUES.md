@@ -6,6 +6,65 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): a resumed TLS session skipped the checks of the context it resumed on
+
+A resumed handshake carries no certificate, so what was checked is
+whatever the first handshake checked.  libxtc let a session from one
+context resume where another would have checked more.  Resumption is off
+unless `session_tickets` or `session_cache_size` is set.
+
+On a server, a client with no certificate saved a session from a context
+that asked for none and offered it to one that requires one
+(`XTC_TLS_VERIFY_REQUIRE`).  It was accepted.  So was a client certified
+by one tenant's CA at a tenant that trusts another CA.  Measured:
+
+- OpenSSL, TLS 1.2 and 1.3, with both options set: between two contexts
+  given the same ticket keys, and, with no keys loaded, between a
+  listener and the context its SNI callback selects, because the swap
+  keeps the listener's cache and keys.
+- mbedTLS, TLS 1.2, between two contexts given the same ticket keys.
+
+The same cause refused clients that should have been served.  On OpenSSL
+with `session_tickets` and no `session_cache_size`, every client that
+returned with a session to a server that checks client certificates
+failed its handshake, with a certificate or without.  LibreSSL failed
+them at TLS 1.2.  On GnuTLS a client that held the right certificate
+failed when it offered a session from a context with other settings.
+
+On a client, a session saved from one host and offered on a connection
+set to another name completed against the first host, and one saved by a
+context that verifies nothing was accepted by one that does.  OpenSSL
+and wolfSSL did both at TLS 1.2 and 1.3, BoringSSL and mbedTLS at 1.2,
+and LibreSSL the second at 1.2.  `xtc_tls.h` said a session from another
+server is `XTC_E_INVAL`; no backend checked.
+
+Each context now has an identifier, a hash of its role, verify mode, and
+the contents of `cert_file`, `ca_file`, and `crl_file`, and the
+`crl_dir` path.  OpenSSL puts it in every session as the session id
+context.  mbedTLS and GnuTLS, which have no such field, derive their
+ticket key from it and the key the caller loads.  A client's saved
+session carries it with a hash of the host name, and is offered only
+where both are the same.  In every other case the client gets a full
+handshake.  Two processes with the same files, settings, and ticket keys
+still resume each other's sessions.
+
+What changes for a caller: tickets issued before the upgrade do not
+resume after it, and a session saved with `xtc_tls_session_get` before
+it is `XTC_E_INVAL` from `xtc_tls_session_set`.  A process that replaces
+its certificate or CA file and builds a new context stops resuming the
+old one's sessions.  If a file cannot be read twice, or changes while
+the context is made, the context resumes only its own sessions.
+
+lts/2.9 has all of this.  lts/2.1 has no resumption options and is not
+affected, apart from wolfSSL's shared cache (below).
+
+`test_tls_resume` `/trust_scope`, `/returning_client`, and
+`/session_other_peer`, and `test_tls_server` `/sni_session_scope`, cover
+each case on every backend.  On the old code `/trust_scope` fails on
+OpenSSL, GnuTLS, and mbedTLS, `/returning_client` on OpenSSL and
+LibreSSL, `/session_other_peer` on all but GnuTLS, and
+`/sni_session_scope` on OpenSSL, the only backend that runs it.
+
 ## FIXED (main): a wolfSSL client's TLS 1.2 handshake failed when its ticket was refused
 
 A client that offers a saved session to a server that can no longer open
