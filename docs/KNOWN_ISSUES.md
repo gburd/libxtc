@@ -150,6 +150,20 @@ an at-exit callback, `test_oom_sweep` fails each allocation, and
 `test_sim_composition` counts every DOWN and EXIT under the simulator
 (planted as 297 and 298).
 
+## FIXED (2.1.16): under kTLS, a fault in the application's SNI callback would have ended the program
+
+The OpenSSL backend brackets each call that can write to the socket of a
+connection with `xtc_tls_enable_ktls`, to keep a `SIGPIPE` from it away
+from the application, and counts that as holding a lock.  The callback of
+`xtc_tls_ctx_set_sni_cb` ran inside the bracket.  Since a fault under a
+lock is no longer contained (above), a fault in it would have ended the
+program, and the client chooses the name that the callback reads.  No
+release has that.
+
+The callback now runs outside the bracket, as it always has without kTLS:
+a fault in it ends the one process, and it sees the thread's own signal
+mask.  `test_tls_ktls` `/sni_callback` checks all three.
+
 ## FIXED (2.1.16): a crash with the allocator's lock held wrote no backtrace on Linux
 
 The crash handler `xtc_crash_handler_install` installs takes its C

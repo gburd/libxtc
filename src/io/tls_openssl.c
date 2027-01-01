@@ -134,12 +134,16 @@ struct xtc_tls {
 	int              ktls;             /* xtc_tls_enable_ktls: socket BIO */
 	int              ktls_sigpipe;     /* ktls on a socket without
 	                                    * SO_NOSIGPIPE: bracket the calls */
+	struct ktls_sig *sig;              /* the bracket of the OpenSSL call
+	                                    * in progress, or NULL */
 	int              ssl_wpend;        /* an SSL_write wants a retry */
 };
 
 #include "tls_common.h"   /* after struct xtc_tls: shared want-flag accessors */
 
 void __xtc_net_ktls_seen(void);   /* io_net.c: arm xtc_net_close's kTLS bracket */
+static void ktls_sig_enter(xtc_tls_t *, struct ktls_sig *);
+static int  ktls_sig_leave(struct ktls_sig *);
 
 /* -------------------------------------------------------------------------
  * One-time library initialisation.
@@ -292,6 +296,7 @@ client_hello_cb(SSL *ssl, int *al, void *arg)
 	struct xtc_tls_ctx *c = (struct xtc_tls_ctx *)arg;
 	struct xtc_tls     *t;
 	xtc_tls_ctx_t      *chosen;
+	struct ktls_sig    *sig;
 	char                name[256];
 	int                 have_name;
 
@@ -307,7 +312,15 @@ client_hello_cb(SSL *ssl, int *al, void *arg)
 	if (have_name < 0)
 		return SSL_CLIENT_HELLO_SUCCESS;  /* malformed; let stack handle */
 
+	/* The application's code runs outside the kTLS bracket: inside it a
+	 * fault is not contained, and the client chose the name this reads.
+	 * What the leave says is dropped, as xtc_tls_handshake drops it. */
+	sig = t != NULL ? t->sig : NULL;
+	if (sig != NULL)
+		(void)ktls_sig_leave(sig);
 	chosen = c->sni_cb(t, have_name > 0 ? name : NULL, c->sni_userdata);
+	if (sig != NULL)
+		ktls_sig_enter(t, sig);
 	if (chosen != NULL && chosen != c && chosen->ssl_ctx != NULL) {
 		/* Swap the context for the rest of this handshake.  This
 		 * re-derives cert/key/chain from the new SSL_CTX; verify
@@ -1228,11 +1241,13 @@ tls_op_begin(xtc_tls_t *tls)
  * on this thread for the call, and a SIGPIPE the call raised consumed
  * before the mask is restored and reported as XTC_E_IO (see
  * ktls_sig_leave).  The bracket holds off preemption: the mask is this OS
- * thread's, so the fiber must not move or switch inside it.  close(2)
+ * thread's, so the fiber must not move or switch inside it.  The SNI
+ * callback runs outside it (client_hello_cb).  close(2)
  * of the socket can raise SIGPIPE too (the kernel flushes queued
  * records): xtc_net_close brackets that (io_net.c).
  * ----------------------------------------------------------------------- */
 struct ktls_sig {
+	xtc_tls_t *tls;
 	int      armed;
 	int      pre;            /* a SIGPIPE was already pending: not ours */
 #if XTC_OSSL_KTLS
@@ -1252,6 +1267,8 @@ sigpipe_pending(void)
 static void
 ktls_sig_enter(xtc_tls_t *t, struct ktls_sig *k)
 {
+	k->tls = t;
+	t->sig = k;
 	k->armed = 0;
 	k->pre = 0;
 #if XTC_OSSL_KTLS
@@ -1266,8 +1283,6 @@ ktls_sig_enter(xtc_tls_t *t, struct ktls_sig *k)
 		    sigpipe_pending();
 		k->armed = 1;
 	}
-#else
-	(void)t;
 #endif
 }
 
@@ -1289,7 +1304,10 @@ ktls_sig_leave(struct ktls_sig *k)
 	sigset_t pipe;
 	struct timespec zero = { 0, 0 };
 	int saved, hit = 0;
+#endif
 
+	k->tls->sig = NULL;
+#if XTC_OSSL_KTLS
 	if (!k->armed)
 		return 0;
 	saved = errno;
@@ -1303,7 +1321,6 @@ ktls_sig_leave(struct ktls_sig *k)
 	__xtc_unsafe_leave();
 	return hit;
 #else
-	(void)k;
 	return 0;
 #endif
 }
