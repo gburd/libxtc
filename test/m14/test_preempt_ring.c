@@ -42,7 +42,7 @@ static int g_compute_done;
 static long g_yields;
 static unsigned long long
     g_signal_ticks; /* xtc_preempt_ticks() on the worker */
-static volatile uint64_t g_sink;
+static uint64_t g_sink;   /* keeps the compute loops from being dropped */
 
 /* A long compute fiber: burns CPU, calling xtc_yield_if_due() each
  * chunk.  With NO manual budget set, only a preempt tick (the ring, on
@@ -58,7 +58,7 @@ compute(void *arg)
 		uint64_t acc = 0, k;
 		for (k = 0; k < 3ULL * 1000 * 1000; k++)
 			acc += (k ^ (k << 1)) + (acc >> 3);
-		g_sink += acc;
+		(void)xtc_atomic_fetch_add_u64(&g_sink, acc, xtc_mo_relaxed);
 		if (xtc_yield_if_due())
 			xtc_atomic_fetch_add_long(&g_yields, 1, xtc_mo_relaxed);
 	}
@@ -181,7 +181,7 @@ xl_compute(void *arg)
 		 * check was never reached, making the test vacuous.) */
 		for (k = 0; k < 3ULL * 1000 * 1000; k++)
 			acc += (k ^ (k << 1)) + (acc >> 3);
-		g_sink += acc;
+		(void)xtc_atomic_fetch_add_u64(&g_sink, acc, xtc_mo_relaxed);
 		/* THE path under test: reached while this fiber may be running
 		 * stolen on a loop other than the one it was spawned on. */
 		if (xtc_yield_if_due())

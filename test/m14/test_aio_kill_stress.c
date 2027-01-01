@@ -12,8 +12,7 @@
  *	every native reaper read a->tag after that store, so that read could
  *	land on a dead (or reused) frame.  ASan cannot see it (fiber stacks
  *	are pooled mmaps); TSan can, as a race between the reaper's read and
- *	the next write to that stack slot.  .github/tsan.supp suppressed it as
- *	`race:aio_do` until the fix: run this binary without that stanza.
+ *	the next write to that stack slot.  Run it without suppressions.
  *
  *	Shape: 8 loops, migratable procs doing back-to-back xtc_aio_pwrite +
  *	xtc_aio_pread on their own 512-byte slot of one file, in masked

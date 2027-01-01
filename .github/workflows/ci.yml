@@ -1003,13 +1003,19 @@ jobs:
       - name: Test under DIAGNOSTIC (owner-guard aborts are hard failures)
         run: make -C build_diag check
 
-  tsan-fibers:
-    # ThreadSanitizer over the cooperative-fiber runtime.  TSan needs
-    # each coroutine as a TSan fiber object (__tsan_create/switch/destroy
-    # _fiber), a clang-only compiler-rt feature the coro substrates emit
-    # under XTC_TSAN_FIBERS.  This job proves the fiber suite runs TSan-
-    # clean with clang; gcc TSan has no fiber support (documented), so
-    # this job is clang-only by design.
+  tsan:
+    # ThreadSanitizer over every C test, on a readiness and on a completion
+    # backend, with no suppression file: any report fails the job.  TSan
+    # needs each coroutine as a TSan fiber object (__tsan_create/switch/
+    # destroy_fiber), a clang-only compiler-rt feature the coro substrates
+    # emit under XTC_TSAN_FIBERS, so this job is clang-only by design.
+    #
+    # A suppression matches any stack that holds the function it names, and
+    # a loop step is on every task's and timer's stack: with the file this
+    # job used to load, a race between two task callbacks went unreported.
+    # Fix a report in the code; do not bring the file back.
+    #
+    # TSan does not model fences, so a missing one goes unseen here.
     #
     # --enable-sched-policy is on so that test_batch's cross-loop charge
     # changes (xtc_batch_post_change, 2.4) run here for real: without the
@@ -1017,6 +1023,11 @@ jobs:
     # the control-record pools, which several threads touch, never see a
     # data-race check.
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        backend: [epoll, uring]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1029,163 +1040,48 @@ jobs:
       - name: Autoreconf
         working-directory: dist
         run: autoreconf -i
-      - name: Configure with clang ThreadSanitizer
+      - name: Configure with clang ThreadSanitizer (${{ matrix.backend }})
         run: |
           mkdir -p build_tsan
           cd build_tsan
           CC=clang \
           CFLAGS="-fsanitize=thread -fno-omit-frame-pointer -g -O1" \
           LDFLAGS="-fsanitize=thread" \
-            ../dist/configure --with-io-backend=epoll --with-tls=auto \
-              --enable-sched-policy
+            ../dist/configure --with-io-backend=${{ matrix.backend }} \
+              --with-tls=auto --enable-sched-policy
       - name: Build
         run: make -C build_tsan -j"$(nproc)"
-      - name: Fiber suite under TSan (zero warnings required)
+      - name: Every C test under TSan (zero reports)
         env:
           # detect_deadlocks=0: TSan's deadlock detector has a fixed
           # 64-lock history cap that the RCU-resize path (many slab
           # locks while retiring nodes) overflows -- a tool limit, not a
-          # libxtc deadlock.  suppressions catalogues the documented
-          # benign executor/steal hint races (see .github/tsan.supp).
+          # libxtc deadlock.
           # atexit_sleep_ms=0: TSan sleeps 1 s before every exit by
           # default, and test_xproc's /entry_mt_parent starts 400 child
           # processes in a row (506 s with the sleep, 55 s without).
-          TSAN_OPTIONS: halt_on_error=1:exitcode=66:detect_deadlocks=0:atexit_sleep_ms=0:suppressions=${{ github.workspace }}/.github/tsan.supp
+          TSAN_OPTIONS: halt_on_error=1:exitcode=66:detect_deadlocks=0:atexit_sleep_ms=0
+          CHECK_KEEP_GOING: 1
         run: |
-          cd build_tsan
           rc=0
-          for t in test_fctx test_async test_proc test_svr test_chan test_proc_table_stress test_atomic_pid test_blocking test_batch test_xproc; do
-            # A test that does not BUILD is a FAILURE, not a skip.  This
-            # loop used to `|| continue`, so a test that stopped compiling
-            # under clang+TSan vanished from the gate silently and the job
-            # went green having checked less than it claimed.
-            if ! make "$t" > "build_$t.log" 2>&1; then
-              echo "FAIL: $t did not build under clang ThreadSanitizer"
-              tail -40 "build_$t.log"
-              rc=1
-              continue
-            fi
-            echo "=== $t ==="
-            ./"$t" 2>&1 | tee "tsan_$t.log"
-            # The test's own status, not tee's: a child that TSan kills,
-            # or an assertion that fails, prints no WARNING line.
-            st=${PIPESTATUS[0]}
-            if [ "$st" -ne 0 ]; then
-              echo "FAIL: $t exited $st under ThreadSanitizer"; rc=1
-            fi
-            if grep -q "WARNING: ThreadSanitizer" "tsan_$t.log"; then
-              echo "TSan warning in $t"; rc=1
-            fi
-          done
+          # Builds the tests in parallel, then runs them one at a time; one
+          # that does not build fails the job.
+          make -C build_tsan -j"$(nproc)" tests-c > tsan.log 2>&1 || rc=1
+          # A report in a child process need not fail the test that ran it.
+          if grep -q "WARNING: ThreadSanitizer" tsan.log; then rc=1; fi
+          if [ "$rc" != 0 ]; then
+            cat build_tsan/check-fails-c.txt || true
+            grep -A40 "WARNING: ThreadSanitizer" tsan.log | head -200 || true
+          fi
+          echo "$(grep -c '^running C test' tsan.log) tests ran"
+          tail -5 tsan.log
           exit $rc
-
-  tsan-uring-migration:
-    # NON-GATING ThreadSanitizer over the HEAVY-MIGRATION suites on the
-    # URING backend -- the combination the gating tsan-fibers job above
-    # does NOT cover (it is epoll-only, and it deliberately excludes
-    # test_exec because heavy work-stealing migration is noisy under TSan).
-    #
-    # That gap was not theoretical: running it by hand found THREE REAL
-    # RACES that had been sitting behind an unrun configuration --
-    # task->park_timer written by both the parking fiber and the
-    # timer-expiry path, xtc_proc_table.n_used decremented under one
-    # stripe lock while the allocate path holds all of them, and
-    # xtc_proc.alive read by foreign threads as a plain int.  This job
-    # exists so the next one surfaces in CI instead.
-    #
-    # continue-on-error: TRUE, on purpose and with a documented reason,
-    # not to paper over noise:
-    #   1. The migration artifacts are suppressed by name in
-    #      .github/tsan.supp, but that list is inherently tied to which
-    #      frames the optimizer happens to inline -- a compiler bump can
-    #      shift one out of coverage without anything being wrong.
-    #   2. ONE report is NOT SUPPRESSIBLE AT ALL: the "use of an invalid
-    #      mutex" on a migrated proc's mbox_lock.  TSan has no "mutex:"
-    #      suppression type and silently ignores an unknown type, so it
-    #      cannot be filtered; it is safe (destroy is refcount-deferred to
-    #      __proc_free; ASan-clean is the control) and is documented in
-    #      tsan.supp.  A gating job would therefore be red forever.
-    # The job still prints every report and writes a summary, so a NEW
-    # race is visible in the run list even though it cannot fail the
-    # pipeline.  Promote it to gating if the mutex report ever becomes
-    # suppressible.
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with:
-          submodules: true
-      - name: Install dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            clang make autoconf pkg-config libssl-dev liburing-dev gawk
-      - name: Autoreconf
-        working-directory: dist
-        run: autoreconf -i
-      - name: Configure with clang ThreadSanitizer on the uring backend
-        run: |
-          mkdir -p build_tsan_uring
-          cd build_tsan_uring
-          CC=clang \
-          CFLAGS="-fsanitize=thread -fno-omit-frame-pointer -g -O1" \
-          LDFLAGS="-fsanitize=thread" \
-            ../dist/configure --with-io-backend=uring --with-tls=auto
-      - name: Build
-        run: make -C build_tsan_uring -j"$(nproc)"
-      - name: Heavy-migration suites under TSan (advisory)
-        env:
-          # halt_on_error=0: we want the WHOLE population per run, not the
-          # first report.  Counting them is the signal here -- the by-hand
-          # audit only became tractable once every report was visible
-          # (the default halt-on-first showed 6 of 251).
-          TSAN_OPTIONS: halt_on_error=0:detect_deadlocks=0:suppressions=${{ github.workspace }}/.github/tsan.supp
-        run: |
-          cd build_tsan_uring
-          total=0
-          for t in test_exec test_proc test_aio_migrate_wake; do
-            if ! make "$t" > "build_$t.log" 2>&1; then
-              echo "::warning::$t did not build under clang TSan (uring)"
-              tail -40 "build_$t.log"
-              continue
-            fi
-            echo "=== $t ==="
-            ./"$t" > "tsan_$t.log" 2>&1 || true
-            n=$(grep -c "WARNING: ThreadSanitizer" "tsan_$t.log" || true)
-            total=$((total + n))
-            echo "$t: $n TSan report(s)"
-            if [ "$n" -gt 0 ]; then
-              grep -A12 "WARNING: ThreadSanitizer" "tsan_$t.log" | head -120
-            fi
-          done
-          echo "uring heavy-migration TSan reports: $total" \
-            >> "$GITHUB_STEP_SUMMARY"
-          if [ "$total" -gt 0 ]; then
-            echo "::warning::$total TSan report(s) on the uring migration path -- expected to include ONE non-suppressible mbox_lock invalid-mutex report; anything naming TWO DIFFERENT fibers is a NEW race, investigate it (see .github/tsan.supp)"
-          fi
-      - name: aio reaper use-after-return guard (TSan, no suppressions)
-        run: |
-          # The reaper read a->tag after its done store (a dead aio_do
-          # frame once a kill-woken fiber saw done), and tsan.supp hid it.
-          # No suppression file here, on purpose: any report is a bug.
-          cd build_tsan_uring
-          make test_aio_kill_stress > build_test_aio_kill_stress.log 2>&1 ||
-            { tail -40 build_test_aio_kill_stress.log; exit 1; }
-          ./test_aio_kill_stress --no-fork --show-stderr \
-            > tsan_test_aio_kill_stress.log 2>&1 || true
-          n=$(grep -c "WARNING: ThreadSanitizer" tsan_test_aio_kill_stress.log || true)
-          echo "aio reaper guard TSan reports: $n" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$n" -gt 0 ]; then
-            grep -A12 "WARNING: ThreadSanitizer" tsan_test_aio_kill_stress.log | head -60
-            echo "::error::$n TSan report(s) in test_aio_kill_stress"
-            exit 1
-          fi
-      - name: Upload TSan logs
+      - name: Upload the TSan log
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: tsan-uring-migration-logs
-          path: build_tsan_uring/tsan_*.log
+          name: tsan-${{ matrix.backend }}-log
+          path: tsan.log
           if-no-files-found: warn
           retention-days: 30
 
@@ -1229,7 +1125,7 @@ jobs:
     # the full 6h job limit -- every scheduled run was CANCELLED at the
     # ceiling rather than reporting anything.  memcheck (which does not
     # serialize) still covers a broad subset, and test_exec's races are
-    # covered by the tsan-fibers job.  Same call as 52b26ce made for
+    # covered by the tsan job.  Same call as 52b26ce made for
     # test_aio_migrate_wake under TSan: a heavy-migration test is not a
     # useful race-detector target.
     #
