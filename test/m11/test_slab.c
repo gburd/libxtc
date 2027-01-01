@@ -1055,14 +1055,18 @@ test_destroy_live_objects(const MunitParameter p[], void *d)
  * emptied the magazines (libxtc's key is the older one, which glibc
  * runs first), and one it frees in each later round of destructors, by
  * when the thread's magazine table is gone.  macOS still has the table in
- * the second round only, and Windows runs each destructor once.
+ * the second round only, and Windows runs each destructor once.  The
+ * fourth round is the last, so a table made in it would never be freed;
+ * ThreadSanitizer's own runtime faults on a lock taken there.
  */
 #if defined(_WIN32)
 #  define TE_LATE 0
 #elif defined(__APPLE__)
 #  define TE_LATE 1
-#else
+#elif defined(__SANITIZE_THREAD__) || __has_feature(thread_sanitizer)
 #  define TE_LATE 3
+#else
+#  define TE_LATE 4
 #endif
 static pthread_key_t g_te_key;
 
