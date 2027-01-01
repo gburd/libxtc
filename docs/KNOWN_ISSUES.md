@@ -610,15 +610,18 @@ descriptor is closed.
 
 The child now puts blank private memory over each ring, and closes the
 ring's descriptor, before the callback runs.  It does so for
-`XTC_OSPROC_KEEP_ALL` too.  A loop that came with the fork can be
-destroyed there, as before, and the child can create and run its own.  A
-program that calls `fork(2)` itself is not changed: its child shares the
+`XTC_OSPROC_KEEP_ALL` too.  The child can create and run loops of its
+own, and can destroy one that came with the fork, before or after that.
+It cannot run an inherited one, whose rings and descriptors it no longer
+has.  (Through 2026.12.31 a child that destroyed a loop on which the
+parent had file I/O in flight aborted.)  A program that calls `fork(2)` itself is not changed: its child shares the
 rings until it execs, so it must not use the parent's loops.  Memory
 that the program itself maps shared is still shared with a callback.
 
 `test_osproc` `/fn_no_ring_share` counts the rings a child holds, for a
 running executor with preemption and while other threads create and
-destroy loops, and fails before.
+destroy loops, and fails before.  `/fn_old_loop` and `/fn_old_loop_aio`
+destroy inherited loops in both orders.
 
 ## FIXED (main): a child process could end a server or a supervisor in its parent
 
@@ -685,11 +688,15 @@ The child now closes every descriptor above 2 before the callback runs,
 except its control socket.  A program whose callback uses a descriptor
 of the parent's names it in the new `xtc_osproc_opts_t.keep_fds`, or
 keeps them all with `XTC_OSPROC_KEEP_ALL`.  This is a behaviour change:
-a callback that relied on an inherited descriptor finds it closed.
+a callback that relied on an inherited descriptor finds it closed.  A
+loop that the parent made is such a use: a callback that ran one (it
+worked where the parent had not run it yet) must create its own.
 
 Two things follow from the numbers being free again in the child.  The
-library forgets what it remembered by number (TLS sessions, the parent's
-channel, a default logger's `sink_fd`, which becomes standard error).
+library forgets what it remembered by number: TLS sessions, the parent's
+channel, the descriptors of inherited loops and of inherited
+`xtc_osproc_t` and `xtc_xproc_t` handles, the thread's `xtc_thrd_wait`
+channel, and a default logger's `sink_fd`, which becomes standard error.
 And an app armed with `xtc_app_drain_on_signal` passed its handler and
 its pipe to the child, so a `SIGTERM` for the child drained the parent's
 app and left the child running.  `xtc_xproc_destroy` ends a child with
@@ -1816,6 +1823,36 @@ It runs on glibc only.
 Not fixed: what the handler does after the backtrace (the next entry),
 and on FreeBSD the system unwinder can itself allocate (the entry
 after it).
+
+## OPEN: a forked callback that makes a loop can spin for good if the parent was starting loops
+
+**Status:** open on main, lts/2.9, and lts/2.1; documented, not fixed.
+
+The library keeps a table of the loops that host procs, and a counter
+that is odd while a thread changes it.  A lookup that finds it odd tries
+again until the change is done.  When one thread of a program forks
+while another is in such a change (a loop's first proc, or the
+destruction of a loop that had one), the child gets the odd counter but
+not the thread, so its first `xtc_proc_spawn` never returns and uses a
+whole CPU.  It concerns a child of `xtc_osproc_spawn` that runs a
+callback and a child of `xtc_xproc_spawn`, which always makes a loop, and
+the child of a program's own `fork(2)`.  A parent whose loops all have
+their first proc before it forks, and that destroys none meanwhile, does
+not meet it.
+
+Measured with 4 threads that do nothing but start and destroy loops: 4
+of 1,786 callback children hung on io_uring and 1 of 2,000 on epoll; on
+2026.12.31 2 of 2,000 and 1 of 2,000; on lts/2.9 4 of 1,670 and 1 of
+2,000.  On lts/2.1 no callback child of 4,000 did, and 3 of 24,000
+children of a plain `fork(2)`.  Each of the 8 stacks taken was in that
+lookup (`__lt_find`).  By reading, the table's lock can be copied held
+in the same way.
+
+What to do today: start the loops before the first such child, or use a
+form whose child is a fresh image (`opts.argv`,
+`xtc_xproc_spawn_entry`), which has none of this.  Where neither is
+possible, bound the wait for the child's first message and replace a
+child that does not send it.
 
 ## OPEN: a crash with the allocator's lock held can leave the process stopped in its handler
 

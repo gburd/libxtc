@@ -50,11 +50,16 @@ extern char **environ;   /* POSIX: the application declares it */
 
 /* What the library remembers of the parent's descriptors, by number
  * (app.c, xproc.c, tls_fd.c, log.c), and the io_uring rings. */
-int __xtc_io_forked(void);
+int __xtc_io_forked(int closed);
 void __xtc_app_forked(void);
 void __xtc_xproc_forked(void);
 void __xtc_tls_fd_forked(unsigned lo, unsigned hi);
 void __xtc_log_forked(unsigned lo, unsigned hi);
+void __xtc_thrd_wait_forked(void);
+
+/* Goes up in a child that closed its parent's descriptors: a handle made
+ * before that (xtc_osproc.fd_gen) holds numbers that are not its own. */
+static int g_fd_gen;
 
 /* Close the descriptors lo to hi, which the child may then reuse.
  * Async-signal-safe. */
@@ -146,6 +151,7 @@ struct xtc_osproc {
 	int   reaped;      /* 1 once waitpid has collected the child */
 	int   status;      /* raw waitpid status, valid when reaped */
 	int   in_call;     /* see xtc_osproc_call */
+	int   fd_gen;      /* g_fd_gen when it was made */
 
 	/* Deterministic-simulation model.  Under sim there is no real OS
 	 * process (a fork'd child runs on the real scheduler/clock, outside
@@ -410,6 +416,7 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 	p->pid = -1;
 	p->ctrl_fd = -1;
 	p->pidfd = -1;
+	p->fd_gen = g_fd_gen;
 
 	/* Deterministic simulation: model the fn-callback child as an
 	 * in-process fiber with a simulated lifecycle (FoundationDB's
@@ -511,10 +518,15 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 			(void)close(sv[0]);     /* parent end */
 		__xtc_app_forked();
 		__xtc_xproc_forked();
-		if (opts->fn != NULL && __xtc_io_forked() != XTC_OK)
+		if (opts->fn != NULL &&
+		    __xtc_io_forked(opts->n_keep_fds != XTC_OSPROC_KEEP_ALL) !=
+		        XTC_OK)
 			_exit(127);
-		if (opts->n_keep_fds != XTC_OSPROC_KEEP_ALL)
+		if (opts->n_keep_fds != XTC_OSPROC_KEEP_ALL) {
+			g_fd_gen++;
+			__xtc_thrd_wait_forked();
 			__child_close_fds(keep, n_keep);
+		}
 		/* Start the child from an empty signal mask.  A proc fiber's
 		 * blocks all signals (except the preemption timer) so
 		 * process-directed ones do not land on runtime scheduler
@@ -676,6 +688,18 @@ xtc_osproc_wait(xtc_osproc_t *p, int *status, int64_t timeout_ns)
 	}
 }
 
+/*
+ * Whether p came with the fork to a child that closed its descriptors:
+ * their numbers name whatever this process has opened since.
+ *
+ * PUBLIC: int __xtc_osproc_fds_gone __P((const xtc_osproc_t *));
+ */
+int
+__xtc_osproc_fds_gone(const xtc_osproc_t *p)
+{
+	return p->fd_gen != g_fd_gen;
+}
+
 void
 xtc_osproc_destroy(xtc_osproc_t *p)
 {
@@ -688,9 +712,9 @@ xtc_osproc_destroy(xtc_osproc_t *p)
 		__os_free(p);
 		return;
 	}
-	if (p->ctrl_fd >= 0)
+	if (p->ctrl_fd >= 0 && !__xtc_osproc_fds_gone(p))
 		(void)close(p->ctrl_fd);
-	if (p->pidfd >= 0)
+	if (p->pidfd >= 0 && !__xtc_osproc_fds_gone(p))
 		(void)close(p->pidfd);
 	/* Best-effort reap so an already-exited child does not linger as a
 	 * zombie; a still-running child is left for the caller. */

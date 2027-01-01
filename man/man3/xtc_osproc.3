@@ -275,6 +275,13 @@ child, which reuses the numbers it closed.
 The library forgets its own; the default logger, if its
 .Va sink_fd
 was closed, writes to standard error.
+So a callback can destroy a loop or an
+.Vt xtc_osproc_t
+that the parent made, before or after it creates its own, but it cannot
+use one, whose descriptors are closed.
+Leave alone every other inherited handle that holds a descriptor
+.Pq an Xr xtc_fswatch 3 or an Xr xtc_bdev 3 , No say :
+closing it in the child closes what the child has under that number.
 A program whose callback uses one of its own descriptors must name it in
 .Va keep_fds .
 Through 2026.12.31 a forked callback had every descriptor of the parent,

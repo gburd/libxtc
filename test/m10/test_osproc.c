@@ -15,6 +15,8 @@
 #include "xtc_osproc.h"
 #include "xtc_io.h"
 #include "xtc_log.h"
+#include "xtc_sync.h"
+#include "xtc_thread.h"
 #include "xtc_tls.h"
 
 /* The code a timed wait returns when it runs out: XTC_E_AGAIN through
@@ -48,6 +50,7 @@
 #endif
 
 #if !defined(_WIN32)
+#include "loop_int.h" /* loop->io: a file read in flight on it */
 
 /* ---- bad opts ---- */
 static MunitResult
@@ -314,6 +317,228 @@ test_fn_fd_reuse(const MunitParameter p[], void *d)
 	munit_assert_int(xtc_log_swap_default(prev, &log), ==, XTC_OK);
 	xtc_log_destroy(log);
 	(void)close(fd);
+	(void)close(pfd[0]);
+	(void)close(pfd[1]);
+	return MUNIT_OK;
+}
+
+/*
+ * A forked callback may destroy a loop it inherited, before or after it
+ * makes its own.  The copy remembers descriptors that the child has
+ * closed, and destroying it closed their numbers, which the child's own
+ * loops had.  The child makes N_NEW loops, whose descriptors are the
+ * lowest free ones, so that they cover the numbers of the copy.
+ */
+#define N_NEW 16
+static xtc_loop_t *g_old_loop;
+static xtc_osproc_t *g_old_proc; /* and a sibling's handle, if set */
+static int g_loop_ok;
+
+/* A wait on a descriptor and a timer, which need the loop's own. */
+static void
+loop_user(void *arg)
+{
+	uint32_t ev = 0;
+	int pfd[2];
+	char c;
+
+	(void)arg;
+	(void)xtc_proc_sleep(1000LL * 1000);
+	if (pipe(pfd) != 0)
+		return;
+	g_loop_ok = write(pfd[1], "x", 1) == 1 &&
+	    xtc_proc_wait_fd(pfd[0], XTC_IO_READABLE, 1000LL * 1000 * 1000,
+	        &ev) == XTC_OK &&
+	    read(pfd[0], &c, 1) == 1;
+	(void)close(pfd[0]);
+	(void)close(pfd[1]);
+}
+
+static int
+loop_works(xtc_loop_t *l)
+{
+	g_loop_ok = 0;
+	return xtc_proc_spawn(l, loop_user, NULL, NULL, NULL) == XTC_OK &&
+	    xtc_loop_run(l) == XTC_OK && g_loop_ok;
+}
+
+/* *arg: destroy the inherited loop first.  Exit status 42: all is well. */
+static int
+child_old_loop(int ctrl_fd, void *arg)
+{
+	xtc_loop_t *l[N_NEW];
+	int i, first = *(const int *)arg;
+
+	(void)ctrl_fd;
+	(void)alarm(5); /* a loop without its descriptors may never return */
+	if (first)
+		xtc_loop_destroy(g_old_loop);
+	for (i = 0; i < N_NEW; i++)
+		if (xtc_loop_create(&l[i]) != XTC_OK)
+			return 1;
+	if (!first)
+		xtc_loop_destroy(g_old_loop);
+	xtc_osproc_destroy(g_old_proc);
+	for (i = 0; i < N_NEW; i++) {
+		if (!loop_works(l[i]))
+			return 2;
+		xtc_loop_destroy(l[i]);
+	}
+	return 42;
+}
+
+/* Lives until its parent closes the channel or ends it. */
+static int
+child_sibling(int ctrl_fd, void *arg)
+{
+	char c;
+
+	(void)arg;
+	return (int)read(ctrl_fd, &c, 1);
+}
+
+/*
+ * xtc_thrd_wait keeps a descriptor for each thread.  The child's first
+ * wait polled and read the parent's number, whatever the child had there.
+ */
+static int
+thrd_wait_once(void)
+{
+	xtc_wait_item_t w;
+	int rc;
+
+	memset(&w, 0, sizeof w);
+	w.kind = XTC_WAIT_NOTIFY;
+	w.fd = -1;
+	if (xtc_notify_create(NULL, &w.notify) != XTC_OK)
+		return XTC_E_NOMEM;
+	rc = xtc_thrd_wait(&w, 1, 10LL * 1000 * 1000, NULL);
+	xtc_notify_destroy(w.notify);
+	return rc;
+}
+
+/* Put a pipe that holds one byte on every free number, and wait. */
+static int
+child_thrd_wait(int ctrl_fd, void *arg)
+{
+	int pfd[2], i;
+	char c;
+
+	(void)ctrl_fd;
+	(void)arg;
+	if (pipe(pfd) != 0 || fcntl(pfd[0], F_SETFL, O_NONBLOCK) != 0 ||
+	    write(pfd[1], "x", 1) != 1)
+		return 1;
+	for (i = 3; i < 64; i++)
+		if (fcntl(i, F_GETFD) < 0 && dup2(pfd[0], i) != i)
+			return 2;
+	if (thrd_wait_once() != V3_RUNOUT)
+		return 3;
+	return read(pfd[0], &c, 1) == 1 ? 42 : 4;
+}
+
+static MunitResult
+test_fn_thrd_wait(const MunitParameter p[], void *d)
+{
+	xtc_osproc_t *h = NULL;
+	int fd, st = 0;
+
+	(void)p;
+	(void)d;
+	munit_assert_int(fd = dup(0), >=, 0);
+	(void)close(fd);
+	munit_assert_int(fd, <, 60); /* the channel's number, or near it */
+	munit_assert_int(thrd_wait_once(), ==, V3_RUNOUT);
+	munit_assert_int(xtc_osproc_isolated_spawn("tw", child_thrd_wait, NULL,
+	                     &h),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_osproc_wait(h, &st, 5000LL * 1000 * 1000), ==,
+	    XTC_OK);
+	xtc_osproc_destroy(h);
+	munit_assert_true(WIFEXITED(st));
+	munit_assert_int(WEXITSTATUS(st), ==, 42);
+	return MUNIT_OK;
+}
+
+/* child_old_loop in a callback child; its exit status. */
+static int
+old_loop_child(int first, int64_t n_keep)
+{
+	xtc_osproc_opts_t o = XTC_OSPROC_OPTS_INIT;
+	xtc_osproc_t *h = NULL;
+	int st = 0;
+
+	o.fn = child_old_loop;
+	o.arg = &first;
+	o.n_keep_fds = n_keep;
+	munit_assert_int(xtc_osproc_spawn(&o, &h), ==, XTC_OK);
+	munit_assert_int(xtc_osproc_wait(h, &st, 10000LL * 1000 * 1000), ==,
+	    XTC_OK);
+	xtc_osproc_destroy(h);
+	return WIFEXITED(st) ? WEXITSTATUS(st) : -WTERMSIG(st);
+}
+
+static MunitResult
+test_fn_old_loop(const MunitParameter p[], void *d)
+{
+	int first, fd;
+
+	(void)p;
+	(void)d;
+	/* The copy's first number, which the child's loops must reach: each
+	 * takes one at least, from 3 on. */
+	munit_assert_int(fd = dup(0), >=, 0);
+	(void)close(fd);
+	munit_assert_int(fd, <, 3 + N_NEW);
+	munit_assert_int(xtc_loop_create(&g_old_loop), ==, XTC_OK);
+	munit_assert_true(loop_works(g_old_loop));
+	for (first = 0; first < 2; first++) {
+		munit_assert_int(old_loop_child(first, 0), ==, 42);
+		munit_assert_int(old_loop_child(first, XTC_OSPROC_KEEP_ALL), ==,
+		    42);
+	}
+	munit_assert_int(xtc_osproc_isolated_spawn("sib", child_sibling, NULL,
+	                     &g_old_proc),
+	    ==, XTC_OK);
+	munit_assert_int(old_loop_child(1, 0), ==, 42);
+	munit_assert_int(xtc_osproc_signal(g_old_proc, SIGKILL), ==, XTC_OK);
+	munit_assert_int(xtc_osproc_wait(g_old_proc, NULL,
+	                     10000LL * 1000 * 1000),
+	    ==, XTC_OK);
+	xtc_osproc_destroy(g_old_proc);
+	g_old_proc = NULL;
+	munit_assert_true(loop_works(g_old_loop));
+	xtc_loop_destroy(g_old_loop);
+	return MUNIT_OK;
+}
+
+/* The same while the inherited loop has a file read in the kernel: the
+ * child, which waited for the read in vain, aborted.  The read still
+ * ends in the parent. */
+static MunitResult
+test_fn_old_loop_aio(const MunitParameter p[], void *d)
+{
+	xtc_aio_t a;
+	char b[8];
+	int pfd[2];
+
+	(void)p;
+	(void)d;
+	if (strcmp(xtc_io_backend_name(), "uring") != 0)
+		return MUNIT_SKIP; /* no other backend reads a pipe like this */
+	munit_assert_int(pipe(pfd), ==, 0);
+	memset(&a, 0, sizeof a);
+	a.size = sizeof a;
+	a.fd = pfd[0];
+	a.op = XTC_AIO_PREAD;
+	a.buf = b;
+	a.len = sizeof b;
+	munit_assert_int(xtc_loop_create(&g_old_loop), ==, XTC_OK);
+	munit_assert_int(xtc_io_aio_submit(g_old_loop->io, &a), ==, XTC_OK);
+	munit_assert_int(old_loop_child(1, 0), ==, 42);
+	munit_assert_int((int)write(pfd[1], "x", 1), ==, 1);
+	xtc_loop_destroy(g_old_loop); /* waits for the read */
+	munit_assert_int(a.res, ==, 1);
 	(void)close(pfd[0]);
 	(void)close(pfd[1]);
 	return MUNIT_OK;
@@ -804,6 +1029,10 @@ static MunitTest tests[] = {
 	{ "/no_fd_leak",   test_no_fd_leak,      NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fn_no_fd_leak", test_fn_no_fd_leak,  NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/fn_fd_reuse",  test_fn_fd_reuse,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fn_old_loop",  test_fn_old_loop,     NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fn_thrd_wait", test_fn_thrd_wait,    NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/fn_old_loop_aio", test_fn_old_loop_aio, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
 #if defined(__linux__)
 	{ "/fn_no_ring_share", test_fn_no_ring_share, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },

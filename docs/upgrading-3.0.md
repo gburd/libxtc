@@ -533,7 +533,9 @@ The changes, one by one:
   `xtc_osproc_isolated_spawn`, `xtc_xproc_spawn`) no longer has the
   parent's descriptors above 2.  If yours uses one, name it in
   `xtc_osproc_opts_t.keep_fds`; for an `xtc_xproc` child, send it with
-  `xtc_xproc_send_fd`.
+  `xtc_xproc_send_fd`.  A loop that the parent made needs its
+  descriptors, so a callback can destroy an inherited one but not run
+  it: create a loop in the callback.
 - `xtc_osproc_call` on a handle whose earlier call timed out or failed
   returns `XTC_E_STATE`.  Replace the worker after any failed call.
 - A call, a cast, or a machine's event is told from other messages by

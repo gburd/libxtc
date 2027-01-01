@@ -59,7 +59,12 @@
  *	  callback kept every one, other children's control sockets
  *	  included).  A number the parent's code remembers may name
  *	  something else in the child.  The library forgets its own: the
- *	  default logger, if its sink_fd was closed, writes to stderr.
+ *	  default logger, if its sink_fd was closed, writes to stderr, and a
+ *	  loop or an xtc_osproc_t that the parent made can be destroyed (not
+ *	  used: its descriptors are closed, so create a loop in the
+ *	  callback).  Leave any other inherited handle that holds a
+ *	  descriptor alone (an xtc_fswatch or an xtc_bdev, say): closing it
+ *	  closes what the child has under that number.
  *	  Signal handlers are inherited too, except that an app armed with
  *	  xtc_app_drain_on_signal is not drained by a SIGTERM to its child.
  *
