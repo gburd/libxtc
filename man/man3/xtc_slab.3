@@ -71,6 +71,8 @@ of recently-freed objects.  Allocs hit the magazine
 on miss the cache lock is taken and the magazine is refilled
 from a partial chunk.  Frees push to the magazine; when full,
 the magazine spills back to the cache under lock.
+A thread that exits gives the objects in its magazines back to their
+caches.
 .Pp
 .Sy Constructor / destructor :
 optional callbacks run once per object lifetime.  Constructor on

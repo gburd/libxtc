@@ -210,7 +210,10 @@ struct tls_mag {
 struct tls_mags {
 	struct tls_mag   e[TLS_MAGS];
 	uint64_t         swept;   /* __slab_destroys at the last sweep */
+	int              exiting; /* the thread-exit destructor has run once */
 };
+
+static void __tls_mags_retire(struct tls_mags *mags);
 
 #if defined(_WIN32)
 /*
@@ -222,7 +225,7 @@ struct tls_mags {
  * Fiber Local Storage (FlsAlloc/FlsGetValue/FlsSetValue) is the Win32
  * mechanism designed for exactly this: an Fls slot follows the fiber
  * across SwitchToFiber.  Each fiber lazily allocates its own
- * struct tls_mags; the FlsAlloc callback frees it on fiber
+ * struct tls_mags; the FlsAlloc callback retires it on fiber
  * exit (the analogue of the pthread_key destructor below).
  */
 #include <windows.h>
@@ -233,11 +236,8 @@ static void WINAPI
 __slab_fls_free(void *p)
 {
 	struct tls_mags *mags = p;
-	int i;
 	if (mags == NULL) return;
-	for (i = 0; i < TLS_MAGS; i++)
-		if (mags->e[i].mag.slots != NULL)
-			__os_free(mags->e[i].mag.slots);
+	__tls_mags_retire(mags);
 	__os_free(mags);
 }
 
@@ -285,16 +285,14 @@ static XTC_THREAD_LOCAL struct tls_mags *__tls_mags;
 
 #if !defined(_WIN32)
 /*
- * Thread-exit reclamation for per-thread magazines.  Each thread
- * that frees into a slab lazily allocates a magazine slots buffer
- * (see xtc_slab_free); without a thread-exit hook those buffers leak
- * when a worker thread ends, which accumulates under thread churn
- * (and trips LeakSanitizer in CI).  A pthread_key destructor frees
- * the exiting thread's slots buffers.  We only free the buffers --
- * the pooled objects they reference belong to slab chunks that are
- * released wholesale by xtc_slab_destroy, so there is no object leak
- * and the destructor never touches a possibly-already-destroyed
- * cache.
+ * Thread-exit reclamation for per-thread magazines: a pthread_key
+ * destructor gives the exiting thread's slots back to their caches and
+ * frees its table.
+ *
+ * The table is freed on the destructor's second run, which setting the
+ * key again asks for.  Another key's destructor, the application's own
+ * for one, may free slab objects after this one has run, and it finds
+ * the table through __tls_mags, which this one may not clear.
  */
 static pthread_key_t  __slab_tls_key;
 static pthread_once_t __slab_tls_once = PTHREAD_ONCE_INIT;
@@ -303,10 +301,13 @@ static void
 __slab_tls_cleanup(void *arg)
 {
 	struct tls_mags *mags = arg;
-	int i;
-	for (i = 0; i < TLS_MAGS; i++)
-		if (mags->e[i].mag.slots != NULL)
-			__os_free(mags->e[i].mag.slots);
+
+	__tls_mags_retire(mags);
+	if (!mags->exiting) {
+		mags->exiting = 1;
+		if (pthread_setspecific(__slab_tls_key, mags) == 0)
+			return;
+	}
 	__os_free(mags);
 }
 
@@ -328,6 +329,10 @@ __posix_thread_mags(void)
 	if (XTC_LIKELY(mags != NULL))
 		return mags;
 	(void)pthread_once(&__slab_tls_once, __slab_tls_key_init);
+	/* On an exiting macOS thread the thread-local may be gone and the
+	 * table still there, waiting for the key's second run. */
+	if ((mags = pthread_getspecific(__slab_tls_key)) != NULL)
+		return mags;
 	__os_alloc_unowned_enter();     /* the thread's, not a proc's */
 	rc = __os_calloc(1, sizeof *mags, (void **)&mags);
 	__os_alloc_unowned_leave();
@@ -848,6 +853,73 @@ __push_slot_locked(xtc_slab_t *s, void *slot)
 		}
 	}
 	/* Slot not in any chunk -- programming error. */
+}
+
+/*
+ * Lock m while a thread exits.  On Windows the exit may be the whole
+ * process's, after its other threads were killed where they stood, so
+ * m may never be unlocked: give up after a while.  0 if it was locked.
+ */
+static int
+__exit_lock(pthread_mutex_t *m)
+{
+#if defined(_WIN32)
+	int i;
+
+	for (i = 0; i < 1000; i++) {
+		if (pthread_mutex_trylock(m) == 0)
+			return 0;
+		Sleep(0);
+	}
+	return -1;
+#else
+	return __xtc_mtx_lock(m);
+#endif
+}
+
+static void
+__exit_unlock(pthread_mutex_t *m)
+{
+#if defined(_WIN32)
+	(void)pthread_mutex_unlock(m);
+#else
+	(void)__xtc_mtx_unlock(m);
+#endif
+}
+
+/*
+ * Empty the table of a thread (on Windows, a fiber) that is going away.
+ * The slots go back to the caches that are still in the registry, or
+ * their chunks would count as in use for as long as the cache lives.  A
+ * cache that is not there was destroyed, and its slots with it, or a
+ * fork child inherited it, and then its slots stay stranded.
+ */
+static void
+__tls_mags_retire(struct tls_mags *mags)
+{
+	struct tls_mag *t;
+	xtc_slab_t *s;
+	int i;
+
+	if (__exit_lock(&__slab_reg_lock) == 0) {
+		for (s = __registry; s != NULL; s = s->reg_next) {
+			for (i = 0; i < TLS_MAGS && mags->e[i].id != s->id; i++)
+				;
+			if (i == TLS_MAGS || mags->e[i].mag.n == 0)
+				continue;
+			t = &mags->e[i];
+			if (__exit_lock(&s->lock) != 0)
+				continue;
+			xtc_atomic_fetch_add_u64(&s->s_n_free,
+			    (uint64_t)t->mag.n, xtc_mo_relaxed);
+			while (t->mag.n > 0)
+				__push_slot_locked(s, t->mag.slots[--t->mag.n]);
+			__exit_unlock(&s->lock);
+		}
+		__exit_unlock(&__slab_reg_lock);
+	}
+	for (i = 0; i < TLS_MAGS; i++)
+		__tls_mag_drop(&mags->e[i]);
 }
 
 /*

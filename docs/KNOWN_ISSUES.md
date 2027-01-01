@@ -6,6 +6,30 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main): a thread that exited stranded the slab slots in its magazines
+
+A thread's exit freed its magazines and not the free slots in them, so
+each thread that had used a cache took up to `magazine_size` slots with
+it.  Their chunks never counted as empty and no reap could release
+them.  10,000 short threads that each allocated and freed 16 objects of
+1 KiB left 160,000 KiB in a cache with nothing in use.  The message
+envelopes come from such a cache, and creating and destroying 2,000
+executors of 4 loops grew the process to 45 MiB.  On Windows a magazine
+belongs to a fiber, so there each fiber that ended did the same (read
+in the code, not run).  lts/2.9 and lts/2.1 have the same code.
+
+An exiting thread now gives its slots back to every cache that still
+exists.  The first program above holds nothing after a reap, and the
+second ends at 5 MiB.  The exit takes the lock of the list of caches
+for that.  In a fork child the slots of a cache the child inherited
+are still stranded, because the child does not keep the list.
+
+The same destructor freed the table of magazines at once.  A key
+destructor of the application's own that ran later and freed a slab
+object then used the freed table (AddressSanitizer: heap use after
+free).  The table now lives until the destructors' second round.
+`test_slab` (`/m11/slab/thread_exit_returns_slots`) covers both.
+
 ## FIXED (main): a thread that outlived a slab cache could be handed the next cache's memory from the old one
 
 Each thread keeps a small magazine of free slots for a cache it uses,
