@@ -6,6 +6,21 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.16): an OpenSSL context from NULL opts missed part of the hardening
+
+`xtc_tls_ctx_create(role, NULL, ...)` returned a context without two of
+the defaults that `xtc_tls.h` says every context has: renegotiation was
+not disabled, and a write that returned `XTC_E_AGAIN` could not be
+retried from another address.  Such a retry failed with
+`XTC_E_INTERNAL`, which a client that moves its buffer between attempts
+could not tell from a broken connection.  The code for NULL opts jumped
+over the lines that set them.  They now come first.  BoringSSL and
+LibreSSL builds had the same code; the other backends do not have these
+two settings.  2.9.1 and 2.1.15 have the defect.
+
+`test_tls_client` `/null_opts_moved_write` fails on the old code on
+OpenSSL and BoringSSL.
+
 ## FIXED (2.1.16): a context chosen by SNI did not keep its own TLS version limits
 
 A server context with `min_version` `XTC_TLS_VER_13` refused a TLS 1.2
