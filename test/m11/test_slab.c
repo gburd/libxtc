@@ -580,6 +580,46 @@ test_reap(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A reap of every cache walks the registry, so a cache being destroyed
+ * on another thread must be out of it before its chunks are freed.
+ * Before, destroy freed the chunks and the lock first and left the
+ * registry last, and the walk released the chunks a second time.
+ */
+static int g_ra_stop;
+
+static void *
+ra_reaper(void *arg)
+{
+	(void)arg;
+	while (!xtc_atomic_load_i32(&g_ra_stop, xtc_mo_seq_cst))
+		(void)xtc_slab_reap_all();
+	return NULL;
+}
+
+static MunitResult
+test_destroy_vs_reap_all(const MunitParameter p[], void *d)
+{
+	xtc_slab_t *s;
+	xtc_slab_opts_t opts = XTC_SLAB_OPTS_INIT;
+	pthread_t th;
+	void *o;
+	int i;
+	(void)p; (void)d;
+	opts.name = "destroy-vs-reap"; opts.obj_size = 64;
+	xtc_atomic_store_i32(&g_ra_stop, 0, xtc_mo_seq_cst);
+	munit_assert_int(pthread_create(&th, NULL, ra_reaper, NULL), ==, 0);
+	for (i = 0; i < 5000; i++) {
+		munit_assert_int(xtc_slab_create(&opts, &s), ==, XTC_OK);
+		munit_assert_not_null((o = xtc_slab_alloc(s)));
+		xtc_slab_free(s, o);
+		xtc_slab_destroy(s);
+	}
+	xtc_atomic_store_i32(&g_ra_stop, 1, xtc_mo_seq_cst);
+	munit_assert_int(pthread_join(th, NULL), ==, 0);
+	return MUNIT_OK;
+}
+
 /* ----- Redzone catches overrun -------------------------------- */
 
 static MunitResult
@@ -1349,6 +1389,7 @@ static MunitTest tests[] = {
 	{ "/oom_fail",         test_oom_fail,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/lock_hold_preempt_safe", test_lock_hold_preempt_safe, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/reap",             test_reap,             NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/destroy_vs_reap_all", test_destroy_vs_reap_all, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/redzone",          test_redzone,          NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/redzone_alignment", test_redzone_alignment, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/audit",            test_audit,            NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
