@@ -43,7 +43,6 @@
 #include "xtc_async.h"    /* xtc_yield: buggify delay-dispatch site */
 #include "xtc_inject.h"   /* svr.reply.oom fault-injection point */
 #include "xtc_dst_inject.h"
-#include "xtc_app.h"  /* XTC_APP_SHUTDOWN_MSG: a child server's drain */
 #include "loop_int.h" /* __xtc_loop_may_wait: wait_init */
 #include "proc_int.h" /* __xtc_proc_start_ack, __xtc_proc_self_loop */
 
@@ -518,8 +517,7 @@ __svr_entry(void *arg)
 			if (__svr_has_info(s)) {
 				cont = __svr_do_info(s, msg, size, &mi);
 			} else if (s->child &&
-			    size == sizeof XTC_APP_SHUTDOWN_MSG &&
-			    memcmp(msg, XTC_APP_SHUTDOWN_MSG, size) == 0)
+			    __xtc_app_is_drain(msg, size, dt.kind))
 				cont = XTC_SVR_STOP; /* a drain, unhandled */
 		}
 

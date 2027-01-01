@@ -486,6 +486,28 @@ the pid they will arrive FROM.  Each message arrives as an ordinary
 .Fn xtc_recv
 message, so the receiver needs nothing new to read them.
 .Pp
+The bytes are the child's choice, so a receiver decides nothing by them
+that the child may not decide.
+The library's own receivers take no child message for a call, a reply, a
+DOWN, or
+.Pq 3.0
+a drain request.
+Through 2026.12.31 a child that sent
+.Dv XTC_APP_SHUTDOWN_MSG
+ended the receiver when that was a server of
+.Fn xtc_svr_child_main
+without
+.Va handle_info ,
+a nested supervisor, a registry's reaper, or the body of another
+supervised child process.
+.Xr xtc_app_is_shutdown_msg 3
+sees bytes alone, so a receiver of the program's own that both drains and
+hears from a child compares the sender
+.Pq Vt xtc_msg_info_t Ns 's Va from
+with
+.Fa *out_from
+first.
+.Pp
 That pid is the same one the child's DOWN comes from, which is what makes
 the two ordered: internally one shadow process reports both, so the
 messages and the DOWN sit in one mailbox from one sender, every delivered
@@ -845,6 +867,10 @@ to end, so a drain covers the process;
 bounded
 .Dv SIGTERM / Dv SIGKILL
 is the backstop for a child that ignores it.
+A request that another child process sent to the body is dropped,
+whatever
+.Va forward
+says.
 .Pp
 .Va forward
 (2.5), when nonzero, passes every OTHER message the body receives on to
