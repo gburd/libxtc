@@ -715,11 +715,13 @@ typedef struct xtc_tnt_courier_arg {
 	void         *owned;         /* io_send_owned buffer: freed at post */
 	int           cancel;        /* complete with -ECANCELED */
 	/* Ordering on the fd: `then` is the close that runs once this op
-	 * has been delivered; a close waits for n_before such ops.  A close
-	 * of an fd already closing (again) closes nothing.  closed: a close
-	 * that has run. */
+	 * has been delivered; a close waits for n_before such ops.  One that
+	 * is staged when the close has started counts too, and the close
+	 * then starts again.  A close of an fd already closing (again)
+	 * closes nothing.  closed: a close that has run. */
 	struct xtc_tnt_courier_arg *then;
 	int           n_before;
+	int           started;
 	int           again;
 	int           closed;
 } xtc_tnt_courier_arg_t;
@@ -728,7 +730,7 @@ typedef struct xtc_tnt_courier_arg {
 static void
 courier_start(xtc_tnt_courier_arg_t *ca)
 {
-	ca->go = 1;
+	ca->go = ca->started = 1;
 	(void)xtc_notify_signal(ca->wake);
 }
 
@@ -774,16 +776,22 @@ slot_teardown(xtc_tnt_arena_t *ar, uint32_t slot)
 			op_cancel(op);
 }
 
-/* The shard has taken op's completion: the op is over.  Closes the fd of
- * a close, starts the close that waited for op, frees the slot of an
- * ended Isolate with its last op, and makes the courier idle. */
-static void
+/* The shard has taken op's completion.  Returns 0 if op is a close that
+ * has to wait for an op staged on its fd since it started: it will
+ * complete again.  Otherwise op is over: closes the fd of a close, starts
+ * the close that waited for op, frees the slot of an ended Isolate with
+ * its last op, makes the courier idle, and returns 1. */
+static int
 op_done(xtc_tnt_shard_t *sh, xtc_tnt_courier_arg_t *op)
 {
 	xtc_tnt_arena_t *ar = op->arena;
 	xtc_tnt_slot_t *meta = &ar->slots[op->slot];
 	xtc_tnt_courier_arg_t **link = &meta->ops;
 
+	if (op->n_before > 0) {
+		op->started = 0;
+		return 0;
+	}
 	while (*link != op)
 		link = &(*link)->op_next;
 	*link = op->op_next;
@@ -793,7 +801,8 @@ op_done(xtc_tnt_shard_t *sh, xtc_tnt_courier_arg_t *op)
 		op->closed = 1;
 		(void)close(op->fd);
 	}
-	if (op->then != NULL && --op->then->n_before == 0)
+	if (op->then != NULL && --op->then->n_before == 0 &&
+	    !op->then->started)
 		courier_start(op->then);
 	if (meta->ops == NULL && meta->state == XTC_TNT_SLOT_FREE) {
 		ar->n_dying--;
@@ -802,6 +811,7 @@ op_done(xtc_tnt_shard_t *sh, xtc_tnt_courier_arg_t *op)
 	op->idle_next = sh->idle;
 	sh->idle = op;
 	sh->n_idle++;
+	return 1;
 }
 
 static void
@@ -864,10 +874,11 @@ courier_get(xtc_tnt_shard_t *sh)
  * Order op, not yet on its slot's list, against the slot's other ops on
  * its fd.  A close cancels those before it and waits until each has been
  * delivered.  While a close is undelivered its fd is closing: another
- * close waits for it and closes nothing (the handler of a cancelled op
- * often answers the error with a close, and the number may name another
- * connection when that one runs), and any other op is cancelled before
- * it starts.
+ * close waits for it and closes nothing, and any other op is cancelled
+ * before it starts, and the close waits for it as well.  For the handler
+ * of a cancelled op often answers the error with a close, which must
+ * come while the fd is still closing: afterwards the number may name
+ * another connection.
  */
 static void
 op_order(const xtc_tnt_slot_t *meta, xtc_tnt_courier_arg_t *op)
@@ -879,7 +890,11 @@ op_order(const xtc_tnt_slot_t *meta, xtc_tnt_courier_arg_t *op)
 		    o->kind == XTC_TNT_IO_TAG_CLOSE_COMPLETE)
 			break;                  /* fd is closing */
 	if (op->kind != XTC_TNT_IO_TAG_CLOSE_COMPLETE) {
-		op->cancel = o != NULL;
+		if (o != NULL) {
+			op->cancel = 1;
+			op->then = o;
+			o->n_before++;
+		}
 		return;
 	}
 	if (o != NULL) {
@@ -919,7 +934,8 @@ xtc_tnt_commit_one_io(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, uint32_t slot,
 	ca->send_buf = s->send_buf;
 	ca->send_len = s->send_len;
 	ca->owned = s->owned;
-	ca->cancel = ca->again = ca->closed = ca->n_before = 0;
+	ca->cancel = ca->again = ca->closed = 0;
+	ca->n_before = ca->started = 0;
 	ca->then = NULL;
 	op_order(meta, ca);
 	ca->op_next = meta->ops;
@@ -1615,8 +1631,8 @@ drain_completions(xtc_tnt_shard_t *sh)
 		xtc_tnt_slot_t *meta;
 		xtc_tnt_message_t m;
 
-		if (c.op != NULL)
-			op_done(sh, c.op);
+		if (c.op != NULL && !op_done(sh, c.op))
+			continue;
 		if (ar == NULL) {
 			if (c.buffer)
 				__os_free(c.buffer);

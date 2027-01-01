@@ -111,7 +111,9 @@ A close now cancels the Isolate's other operations on the descriptor,
 which complete with `-ECANCELED`, and closes it once each has been
 delivered.  A handler that answers such a completion with another close
 is common, and by then the number may be someone else's, so a second
-close of a descriptor that is closing closes nothing.  An Isolate that
+close of a descriptor that is closing closes nothing.  An operation
+staged on it meanwhile is cancelled and delivered before the close as
+well, for the same reason.  An Isolate that
 ends has its operations cancelled, and its slot is free once they are
 over.  What a program can see: completions with `-ECANCELED` where
 there were none or `-EIO`, a send staged in one turn with the close is

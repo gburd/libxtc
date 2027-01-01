@@ -262,7 +262,11 @@ closes nothing and completes after the first, so a handler may answer
 every failed completion with a close; any other operation staged on
 .Fa fd
 completes with
-.Li -ECANCELED .
+.Li -ECANCELED ,
+before the close.
+Answer that with a close or with nothing: one more operation on
+.Fa fd
+is cancelled as well, and the close waits for it too.
 Operations on
 .Fa fd
 that other Isolates staged are not touched.

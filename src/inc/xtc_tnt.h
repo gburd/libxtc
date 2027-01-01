@@ -365,9 +365,11 @@ XTC_API void *xtc_tnt_recv_take(xtc_tnt_message_t *msg);
  * staged in the same turn as the close is cancelled: close after its
  * SEND_COMPLETE.  Until the CLOSE_COMPLETE is delivered, another close
  * of fd closes nothing and completes after the first, and any other
- * operation staged on it completes with -ECANCELED.  After it, the
- * number may belong to another connection.  Operations on fd that other
- * Isolates staged are not touched.
+ * operation staged on it completes with -ECANCELED, before the close:
+ * answer that with a close or with nothing, since one more operation is
+ * cancelled as well and the close waits for it too.  After the
+ * CLOSE_COMPLETE the number may belong to another connection.
+ * Operations on fd that other Isolates staged are not touched.
  *
  * An Isolate that returns XTC_TNT_DONE or XTC_TNT_CRASH has its
  * operations cancelled the same way, its closes excepted, and its slot

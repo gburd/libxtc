@@ -22,6 +22,8 @@
  *	    answers it with a second close, as an echo server does.  A
  *	    descriptor opened when the first close completes gets the
  *	    number, and the second close leaves it open;
+ *	  - AFTER: the same with the recv staged after the close, in one
+ *	    turn, when nothing else holds the close up;
  *	  - SLOT: an Isolate ends with an xtc_tnt_io_send of its own memory
  *	    in flight, in an arena of one slot.  Its successor starts, and
  *	    the peer reads only the first Isolate's bytes;
@@ -67,9 +69,9 @@ int main(void) { return 77; }
 #define TAG_HOLD (XTC_TNT_USER_TAG_BASE + 2)
 #define TAG_STOP (XTC_TNT_USER_TAG_BASE + 3)
 
-enum { SEND, RECV, SLOT, STOP, HUB, TIMERS, NCASES };
-static const char *const names[] = { "SEND", "RECV", "SLOT", "STOP",
-	"HUB", "TIMERS" };
+enum { SEND, RECV, AFTER, SLOT, STOP, HUB, TIMERS, NCASES };
+static const char *const names[] = { "SEND", "RECV", "AFTER", "SLOT",
+	"STOP", "HUB", "TIMERS" };
 
 static int g_case;
 static uint64_t g_ctl;        /* the boot Isolate, once it ran */
@@ -124,7 +126,7 @@ conn_init(void *self, const void *args, size_t n)
 		big = xtc_malloc(BIG);
 		memset(big, 'A', BIG);
 		(void)xtc_tnt_io_send_owned(c->fd, big, BIG);
-	} else {
+	} else if (g_case != AFTER) {
 		(void)xtc_tnt_submit_recv(c->fd);
 	}
 	return XTC_TNT_TRANSITION_WAIT_IO;
@@ -151,7 +153,7 @@ conn_done_io(conn_t *c, xtc_tnt_message_t *msg)
 	if (msg->tag == XTC_TNT_IO_TAG_CLOSE_COMPLETE) {
 		if (++g_closed == 1)
 			next_conn(c);
-		if (g_case != RECV)
+		if (g_case != RECV && g_case != AFTER)
 			return XTC_TNT_TRANSITION_DONE;
 		/* Time for the second close, and for one too many. */
 		if (g_closed == 1)
@@ -193,6 +195,8 @@ conn_handler(void *self, xtc_tnt_message_t *msg)
 		return XTC_TNT_TRANSITION_DONE;
 	}
 	(void)xtc_tnt_submit_close(c->fd);
+	if (g_case == AFTER)
+		(void)xtc_tnt_submit_recv(c->fd);
 	if (g_case == STOP)
 		xtc_tnt_stop();
 	return XTC_TNT_TRANSITION_WAIT_IO;
@@ -399,6 +403,7 @@ client_run(void)
 		return n == 1 && other == 0 ? NULL :
 		    "a closed connection's I/O reached the next one";
 	case RECV:
+	case AFTER:
 		if (fcntl(g_near[1], F_GETFD) < 0 ||
 		    fcntl(g_far[1], F_GETFD) < 0)
 			return "a second close closed the next descriptor";
@@ -492,7 +497,7 @@ run_case(int which)
 			g_fail = "an operation on a new connection failed";
 		(void)close(g_lsn);
 	}
-	if (which == SEND || which == RECV) {
+	if (which == SEND || which == RECV || which == AFTER) {
 		(void)close(g_near[1]);
 		(void)close(g_far[1]);
 	} else if (which != STOP) {
