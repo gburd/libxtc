@@ -666,8 +666,18 @@ and
 .Va max_version
 apply where they are stricter than the listener's; through 2.9.1
 they were ignored.
-.Va groups
-and the session cache and ticket keys stay the listener's.
+.Va groups ,
+the session cache, and the lifetime of a ticket stay the listener's.
+To resume with tickets, set
+.Va session_tickets
+on both contexts.
+.Fn xtc_tls_ctx_set_ticket_keys
+needs both as well, and then the returned context's keys are used.
+With keys on the listener only, a client of the returned context gets no
+ticket; with keys on the returned context only, its tickets are sealed
+with a key that no other process has.
+A session made through a swap resumes only behind a listener and a
+context with the same settings as those two.
 Returning NULL keeps the current context.  Registering on a client
 context, or on a backend that cannot swap mid-handshake, returns
 .Dv XTC_E_NOSYS .

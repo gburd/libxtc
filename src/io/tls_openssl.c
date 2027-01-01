@@ -823,7 +823,7 @@ openssl_apply_resumption(struct xtc_tls_ctx *c, const xtc_tls_opts_t *opts)
 	 * keeps out a session from a context that checks less or trusts
 	 * another CA.  Such a session does arrive: shared ticket keys carry
 	 * it, and so does an SNI swap, which keeps the listener's cache and
-	 * ticket keys, whatever this context's own knobs say.  With no id
+	 * the ticket key OpenSSL made for the listener.  With no id
 	 * at all, a server that checks client certificates would fail the
 	 * handshake of every client that offers a session.
 	 */
