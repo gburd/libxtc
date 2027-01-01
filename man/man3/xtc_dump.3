@@ -143,10 +143,22 @@ in normal context.  From the fatal-signal handler the banner comes
 first, then the backtrace, and both use only async-signal-safe
 primitives on every platform but the one named below; the proc/loop
 walk is attempted best-effort: it
-allocates and takes the inspection locks, so it blocks if the fault
-happened while the faulting thread held the allocator's lock
-.Pq a fault inside Fn malloc , an abort from one of Fn free Ns 's checks
-or a loop lock.
+allocates and takes the inspection locks.
+If the fault happened inside one of libxtc's own locks, or in the
+allocator called through libxtc
+.Pq Fn xtc_malloc No and every allocation the library makes ,
+the handler does a walk that allocates nothing and waits on no lock: a
+loop whose lock is held is left out with its procs, a proc whose mailbox
+lock is held is shown with
+.Li mbox=?\& ,
+and the dump says so.
+The library cannot see that the application's own call to
+.Fn malloc
+or
+.Fn free
+faulted
+.Pq or aborted from one of Fn free Ns 's checks ,
+and there the full walk blocks on the allocator's lock.
 A handler blocked there has written the banner and the backtrace, but
 it never re-raises the signal: there is no core, the faulting thread
 stays in the handler, the other threads run on until they need the
