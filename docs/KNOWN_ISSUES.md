@@ -23,8 +23,11 @@ computing fiber, which had been queued again before the poll.
 The loop now polls after 64 runs or about 1 ms, whichever comes first,
 and when the time is up it polls before it queues the fiber that has
 just run.  That poll also takes in wakes from other threads, and up to
-256 events instead of 16.  Measured on one loop, on an x86-64 Linux
-host, before and after:
+256 events instead of 16.  On io_uring a request queued for the next
+poll is now submitted before the computing fiber runs again; it would
+have sat through that run and completed during the one after, so of two
+or more file operations at once each would have taken two runs.
+Measured on one loop, on an x86-64 Linux host, before and after:
 
 | beside a fiber that yields every | 10 ms | 1 ms | 100 us |
 |---|---|---|---|
@@ -36,12 +39,11 @@ host, before and after:
 
 The cost is a clock read after every run while some runs are long, and
 one every 8 runs while all are short.  A yield between two fibers that
-do nothing else takes 3 to 5 ns more (4 to 7% in several measurements,
-about 68 ns before), or 2 to 3 ns (2 to 4%) with a yield budget set,
-which reads the clock already.  A run of 150 to 200 ns grows by about
-2%, and with a budget by 1%.  Where the system has no cheaper coarse
-clock (everywhere but Linux) a yield takes 5 ns more (8%), measured on
-Linux with the coarse clock left out.
+do nothing else takes 3 to 4 ns more (5 to 6%, about 67 ns before), or 2
+to 3 ns (2 to 3%) with a yield budget set, which reads the clock
+already.  A run of 180 ns grows by 1 to 2%.  Where the system has no
+cheaper coarse clock (everywhere but Linux) a yield takes 5 ns more
+(8%), measured on main, on Linux with the coarse clock left out.
 
 What remains.  A run is never interrupted, so each file operation still
 takes one run of the computing fiber, or one of each when there are
@@ -49,12 +51,12 @@ several.  At the rates measured, 10,000 writes take 100 s beside one
 fiber with 10 ms runs (of 8 kB or of 128 kB alike) and 400 s beside
 four.  When runs turn from short to long the first poll can come up to 8
 runs late, and on Linux a kernel tick on top: 70 ms in the worst case
-seen with 10 ms runs (200 ms before), 9 ms with 1 ms runs, and 5 ms with
-200 us runs on a kernel with a 4 ms tick.  With a yield budget it comes
-at most one run late.  A fiber that computes now gives way to a steady
-stream of events, so its share of the CPU can fall: beside 200
-connections that always had a byte in flight it kept 96% with 10 ms runs
-and 71% with 1 ms runs on io_uring, and 48% with 1 ms runs on epoll,
+seen with 10 ms runs on main (200 ms before), 9 ms with 1 ms runs, and 5
+ms with 200 us runs on a kernel with a 4 ms tick.  With a yield budget
+it comes at most one run late.  A fiber that computes now gives way to a
+steady stream of events, so its share of the CPU can fall: beside 200
+connections that always had a byte in flight it kept 95% with 10 ms runs
+and 69% with 1 ms runs on io_uring, and 62% with 1 ms runs on epoll,
 where it had 99.8%.  And pinned and migratable fibers still delay each
 other; see the next entry.
 
@@ -69,11 +71,12 @@ they get beside one that yields.
 `test_aio` `/busy_runs` counts the runs that ten writes and ten sleeps
 take beside 10 ms runs, with and without a yield budget.  Before the fix
 the sleeps took 605 on io_uring and 604 on epoll, against a bound of 30;
-now they take 10 or 11.  `test_sim_fd_ready` checks under the simulator
-that a ready fd and a due timer are served when the run they came due in
-ends (planted bugs 310 and 311).  No other simulator test's output
-changed.  2.9.1 and every release of this line before it have the
-defect.
+now they take 10 or 11.  `/busy_wide` counts them for what one poll has
+to take in at once: a wake from a plain thread, 80 pipes, and four
+direct writes.  `test_sim_fd_ready` checks under the simulator that a
+ready fd and a due timer are served when the run they came due in ends
+(planted bugs 310 and 311).  No other simulator test's output changed.
+2.9.1 and every release of this line before it have the defect.
 
 ## OPEN: a pinned fiber that computes delays migratable fibers on its loop, and the reverse
 
@@ -86,8 +89,8 @@ executor of one loop, ended late by, at the median and at most:
 
 | computing fiber, sleepers | late by, ms |
 |---|---|
-| both pinned, or both migratable | 3 to 9, 3 to 9 |
-| one pinned, the other migratable | 50 to 64, 100 to 108 |
+| both pinned, or both migratable | 1 to 9, 1 to 9 |
+| one pinned, the other migratable | 54 to 69, 104 to 110 |
 
 The turns are as old as the two queues, and keep either kind from
 starving the other.  The bound on the time between polls (the entry

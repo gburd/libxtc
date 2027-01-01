@@ -1444,6 +1444,12 @@ __xtc_loop_step(xtc_loop_t *loop)
 		xtc_atomic_store_i32(&t->state, XTC_TS_RUNNING, xtc_mo_release);
 		XTC_PROBE_TASK_RUN_START((uintptr_t)t, (int)loop->id,
 		    t->sched_class);
+#if defined(XTC_IO_BACKEND_URING)
+		/* What was queued for the next poll would sit through a long
+		 * run first, and then complete during another. */
+		if (t->ran_long)
+			__xtc_io_flush(loop->io);
+#endif
 		v0 = __run_vclock();
 		verdict = t->fn(t, t->user);
 		XTC_PROBE_TASK_RUN_DONE((uintptr_t)t, (int)loop->id, verdict);
@@ -1509,6 +1515,7 @@ __xtc_loop_step(xtc_loop_t *loop)
 		}
 		poll_due = __poll_due(loop, start_ns, end_ns,
 		    __run_vclock() - v0);
+		t->ran_long = poll_due == POLL_DUE_TIME;
 		switch (verdict) {
 		case XTC_TASK_DONE:
 			/* A fiber killed or exited inside an RCU read side
