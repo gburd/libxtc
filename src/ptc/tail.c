@@ -671,8 +671,7 @@ struct d9_pool {
 	size_t n;
 };
 
-/* The pool's strings, under __tail_dump_lock: static, so a dump from a
- * fault handler allocates nothing for them. */
+/* The pool's strings, under __tail_dump_lock. */
 static const char *__tail_pool[XTC_TAIL_RING + XTC_TAIL_LIVE_MAX];
 
 static int
@@ -706,10 +705,7 @@ __d9_pool_id(int fd, struct d9_pool *pl, const char *s, uint32_t *out_id,
  * named procs still names its threads.  Taken before the ring snapshot,
  * so every name is of a pid that existed when the snapshot was taken.
  *
- * Nothing is allocated.  The proc walk takes the proc table locks, as
- * the crash dump's xtc_inspect_procs does, so from a fault handler it is
- * best-effort in the same way: a fault taken while one of them was held
- * blocks here.
+ * Nothing is allocated here.  The proc walk takes the proc table locks.
  */
 static size_t
 __d9_live_names(void)
