@@ -43,8 +43,8 @@ see [Architecture]({{ '/reference/architecture/' | relative_url }}) for when to 
 > is no fallback at run time. Where the host refuses io_uring,
 > `xtc_loop_create` fails with `XTC_E_INTERNAL` ("internal invariant
 > violation"). Docker's default seccomp profile refuses it, and so does a
-> kernel with `kernel.io_uring_disabled` set; an older kernel may refuse
-> it under a low `ulimit -l`. Configure with `--with-io-backend=epoll` for
+> kernel with `kernel.io_uring_disabled` set. An older kernel may refuse it
+> under a low `ulimit -l`, and the code is then `XTC_E_NOMEM`. Configure with `--with-io-backend=epoll` for
 > such a host. `xtc_io_backend_name()` says which backend a build has.
 
 ## Your first coroutine

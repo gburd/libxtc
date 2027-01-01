@@ -64,7 +64,8 @@ then read "BBBB", and the file was 4100 bytes long.
 defines `_FILE_OFFSET_BITS`, and the library does not compile where
 `off_t` is not 8 bytes.  No installed header uses `off_t`, so the ABI
 did not change, and a program built with either size links with the
-library.  `test_aio` `/far_offset` and `/far_offset_offload` write and
+library.  `xtc_tls_sendfile` passes an `off_t` to OpenSSL, so a 32-bit
+OpenSSL must have been built with large files too, as Debian's is.  `test_aio` `/far_offset` and `/far_offset_offload` write and
 read on both sides of 4 GiB; on the 32-bit build they fail without the
 change, as do `/ns`, `/ns_offload`, and `/ns_kill_masked`, and all 27
 cases pass with it.  On a 64-bit host they passed before.
