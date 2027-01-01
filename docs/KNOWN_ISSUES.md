@@ -6,6 +6,50 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.16): a server, a machine, and a supervisor took an ordinary message for one of the library's
+
+An `xtc_svr_call` from a process took for its reply any message in the
+caller's mailbox that ended in a constant eight-byte marker and the
+call's tag, and tags count up from 1.  A server told a call, a cast, and
+its stop kick from other messages by the first byte.  `xtc_fsm` did the
+same with its own marker, and a supervisor took any message that began
+with `'A'` for an `xtc_sup_add_child` request, whose bytes hold the
+function to run.
+
+So an ordinary message could go astray.  A plain `xtc_send` of "Cancel
+order 42" to a server reached no callback, a message of one byte `'S'`
+neither, and "Xylophone solo in the third act" arrived in `handle_cast`
+as "n the third act".  `xtc_svr(3)` promises `handle_info` such a
+message as it was sent.  And a message from another process of the same
+program, or bytes that the program passes on from a peer, could answer a
+call or run a request.  (From 2.4 on a child process's messages reach a
+mailbox as the child wrote them, which makes this a security fix there;
+on 2.1 a child cannot send to its parent.)
+
+What a message is now travels in its envelope, where a DOWN's mark has
+been since 2.1.4, and only the library's own call, cast, reply, and
+request functions set it.  The library's receivers decide by that and
+never read it from the payload, the registry's reaper included.  (The
+drain request, `XTC_APP_SHUTDOWN_MSG`, is public and any process may
+send it, so it is still told by its bytes.)  The markers and kind bytes
+are gone from the frames: a program that built these frames by hand to
+talk to a server (never documented) now reaches `handle_info`.  A server
+with no `handle_cast` gets an `xtc_svr_cast` in `handle_info`, now as
+the caller's bytes alone; through 2.1.15 the library's frame came with
+them.
+
+One thing that used to work does not any more: passing a call or a cast
+on by its bytes.  A router that took an `xtc_svr_call` with `xtc_recv`
+and sent the bytes to the real server with `xtc_send` got its caller an
+answer; now the server's `handle_info` gets them and the call times out.
+A router has to be a server whose `handle_call` calls the real one.
+
+`test_svr` `/raw_send_verbatim` is the plain sends and
+`/inproc_reply_not_spoofed` the forged reply; each fails before.
+`test_sim_forged_down` sends forged replies, calls, and requests across
+three loops; planted bugs 304 to 307 each take one of them again and
+are caught at the first seed.
+
 ## FIXED (2.1.16), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a

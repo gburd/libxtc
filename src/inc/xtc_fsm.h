@@ -33,7 +33,9 @@
  *	(asynchronous event, fire-and-forget) and xtc_fsm_call
  *	(synchronous request/reply, reusing the same reply machinery as
  *	xtc_svr).  A call reply is sent by the event() callback via
- *	xtc_fsm_reply (from the reply handle it is given).
+ *	xtc_fsm_reply (from the reply handle it is given).  The machine
+ *	drops every other message in its mailbox unseen, a plain xtc_send
+ *	and a monitor's DOWN included.
  */
 
 #ifndef XTC_FSM_H

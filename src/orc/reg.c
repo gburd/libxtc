@@ -16,7 +16,7 @@
 #include "xtc_svr.h"       /* xtc_svr_call_name via-dispatch */
 #include "xtc_sim.h"       /* XTC_SIM_BUGGIFY / xtc_sim_fault (DST) */
 #include "xtc_dst_inject.h" /* DST bug-injection harness (no-op in prod) */
-#include "proc_int.h"      /* __xtc_recv_sys */
+#include "proc_int.h"      /* XTC_MK_*, __xtc_recv_kind */
 #include "xtc_tail.h"      /* XTC_TAIL_LIFECYCLE_DROP kind */
 #include "tail_int.h"      /* __xtc_tail_emit */
 
@@ -49,14 +49,6 @@ struct xtc_reg {
 	_Atomic int       has_reaper;   /* 1 once a reaper proc has registered */
 	xtc_pid_t         reaper;       /* the reaper's pid (valid if has_reaper) */
 };
-
-/* Wire message a caller sends to the reaper proc: "monitor `pid`; when
- * it goes DOWN, drop it from every key."  Fixed layout, sent by value. */
-struct reg_reaper_msg {
-	uint32_t  tag;                  /* REG_REAPER_MONITOR */
-	xtc_pid_t pid;
-};
-#define REG_REAPER_MONITOR 0x9E1u
 
 /* FNV-1a over a NUL-terminated name; same constants as lock_mgr.c.
  * 0 is a fine result -- the bucket index masks it. */
@@ -386,7 +378,7 @@ xtc_reg_members(xtc_reg_t *r, const char *key,
  * The reaper is a small proc the embedder spawns once with
  * xtc_reg_reaper as the body and the registry as the argument.  It
  * registers its own pid in the registry (so xtc_reg_register_mon can
- * find it), then loops: each REG_REAPER_MONITOR request arms an
+ * find it), then loops: each XTC_MK_REG_MON request (a pid) arms an
  * xtc_monitor on the named pid; every DOWN it receives (a monitored
  * pid exited) triggers xtc_reg_drop_pid so the dead pid leaves every
  * key it held.  This is the automatic form of the manual
@@ -408,43 +400,40 @@ xtc_reg_reaper(void *arg)
 		void *msg = NULL;
 		size_t len = 0;
 		xtc_pid_t down_pid;
-		int reason, sys;
+		int reason, kind;
 
-		if (__xtc_recv_sys(&msg, &len, &sys, -1) != XTC_OK)
+		if (__xtc_recv_kind(&msg, &len, &kind, -1) != XTC_OK)
 			break;               /* loop torn down */
 		if (msg == NULL)
 			continue;
 
 		/* A monitor request from xtc_reg_register_mon. */
-		if (len == sizeof(struct reg_reaper_msg)) {
-			struct reg_reaper_msg m;
-			memcpy(&m, msg, sizeof m);
-			if (m.tag == REG_REAPER_MONITOR) {
-				/* Monitor the pid; a DOWN (immediate if it is
-				 * already gone) comes back to us.
-				 *
-				 * xtc_monitor of an already-dead pid still
-				 * returns OK and synthesizes a DOWN, so its
-				 * only failure is allocation.  If it fails, NO
-				 * DOWN will ever arrive for this pid and its
-				 * names would outlive it forever -- so drop
-				 * them now rather than leave a stale entry.
-				 * (The previous code ignored this rc.) */
-				if (xtc_monitor(m.pid, NULL) != XTC_OK) {
-					__xtc_tail_emit(XTC_TAIL_SCHED,
-					    XTC_TAIL_LIFECYCLE_DROP, m.pid, 0);
-					(void)xtc_reg_drop_pid(r, m.pid);
-				}
-				__os_free(msg);
-				continue;
+		if (kind == XTC_MK_REG_MON) {
+			xtc_pid_t pid;
+			memcpy(&pid, msg, sizeof pid);
+			/* Monitor the pid; a DOWN (immediate if it is already
+			 * gone) comes back to us.
+			 *
+			 * xtc_monitor of an already-dead pid still returns OK
+			 * and synthesizes a DOWN, so its only failure is
+			 * allocation.  If it fails, NO DOWN will ever arrive
+			 * for this pid and its names would outlive it forever,
+			 * so drop them now rather than leave a stale entry. */
+			if (xtc_monitor(pid, NULL) != XTC_OK) {
+				__xtc_tail_emit(XTC_TAIL_SCHED,
+				    XTC_TAIL_LIFECYCLE_DROP, pid, 0);
+				(void)xtc_reg_drop_pid(r, pid);
 			}
+			__os_free(msg);
+			continue;
 		}
 
 		/* Otherwise it should be a DOWN for a pid we monitor. */
 		/* Only a DOWN the library sent: an xtc_send of the same bytes
 		 * would otherwise drop a live proc's names.  Planted bug 78
 		 * (REG_FORGED_DOWN) takes any. */
-		if ((sys || XTC_DST_BUG(XTC_DST_BUG_REG_FORGED_DOWN)) &&
+		if ((kind == XTC_MK_SYS ||
+		        XTC_DST_BUG(XTC_DST_BUG_REG_FORGED_DOWN)) &&
 		    xtc_down_decode(msg, len, &down_pid, &reason) == XTC_OK) {
 			(void)reason;
 			(void)xtc_reg_drop_pid(r, down_pid);
@@ -471,13 +460,10 @@ xtc_reg_register_mon(xtc_reg_t *r, const char *name, xtc_pid_t pid)
 	 * auto-dropped on DOWN.  If none, this behaves as a plain register
 	 * (the caller may still xtc_reg_drop_pid manually). */
 	if (atomic_load_explicit(&r->has_reaper, memory_order_acquire)) {
-		struct reg_reaper_msg m;
 		xtc_pid_t reaper;
 		(void)__xtc_mtx_lock(&r->lock);
 		reaper = r->reaper;
 		(void)__xtc_mtx_unlock(&r->lock);
-		m.tag = REG_REAPER_MONITOR;
-		m.pid = pid;
 		/* Enrollment is what makes this a MONITORED registration: if
 		 * the reaper never receives it, the name will not be removed
 		 * when the pid dies.  Returning XTC_OK then would promise
@@ -493,7 +479,8 @@ xtc_reg_register_mon(xtc_reg_t *r, const char *name, xtc_pid_t pid)
 		 * drop stays diagnosable via XTC_TAIL_LIFECYCLE_DROP too.
 		 *
 		 * CONTRACT CHANGE (1.50): this used to return XTC_OK here. */
-		if ((rc = xtc_send(reaper, &m, sizeof m)) != XTC_OK) {
+		if ((rc = __xtc_send_user(NULL, reaper, &pid, sizeof pid, NULL,
+		        XTC_MK_REG_MON)) != XTC_OK) {
 			__xtc_tail_emit(XTC_TAIL_SCHED,
 			    XTC_TAIL_LIFECYCLE_DROP, pid,
 			    (uint64_t)(int64_t)rc);

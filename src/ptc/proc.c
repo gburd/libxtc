@@ -144,7 +144,7 @@ _Static_assert(sizeof(void *) != 8 ||
 #define ENV_F_SLAB  1u           /* header came from __env_slab */
 #define ENV_F_OWNED 2u           /* ext is the xtc_send_owned caller's buffer */
 #define ENV_F_TRAIL 4u           /* header lives inside the ext block */
-#define ENV_F_SYS 8u             /* a DOWN / link EXIT the library sent */
+#define ENV_KIND_SHIFT 8         /* the bits above: XTC_MK_* (proc_int.h) */
 #define ENV_TRAIL_OFF(n)  (((n) + 15) & ~(size_t)15)
 
 /* ---------- proc ---------- */
@@ -321,6 +321,13 @@ static inline const void *
 __env_payload(const struct envelope *e)
 {
 	return e->ext != NULL ? e->ext : (const void *)e->data;
+}
+
+/* What e is (XTC_MK_*, proc_int.h), as its sender's library call set it. */
+static inline int
+__env_kind(const struct envelope *e)
+{
+	return (int)(e->flags >> ENV_KIND_SHIFT);
 }
 
 /* ---------- causal tracing + hybrid logical clock (xtc_trace.h) ---------- */
@@ -2779,14 +2786,15 @@ __xtc_proc_self_loop(xtc_pid_t *out_pid)
 }
 
 static int __send_ex(xtc_loop_t *, xtc_pid_t, const void *, size_t, void *,
-    int);
+    unsigned);
+/* __send_ex's `how`: the message's kind (XTC_MK_*, see proc_int.h) or'ed
+ * with the admission.  SEND_MUST is admitted past the cap, the
+ * spurious-full buggify, and a sim partition.  The delivery path reads
+ * only the admission; the kind only goes into the envelope. */
+#define SEND_MUST 0x100u
 #define __send_on(o, t, d, n)  __send_ex((o), (t), (d), (n), NULL, 0)
-#define __send_sys(t, d, n)    __send_ex(NULL, (t), (d), (n), NULL, 1)
-/* __send_ex's `sys` for a reply to a waiting caller: admitted as a sys
- * message is (past the cap, the spurious-full buggify, and a sim
- * partition), but not marked ENV_F_SYS, so the library's DOWN receivers
- * (sys_only) never see it. */
-#define SEND_REPLY 2
+#define __send_sys(t, d, n) \
+	__send_ex(NULL, (t), (d), (n), NULL, SEND_MUST | XTC_MK_SYS)
 
 /* PUBLIC: int xtc_send __P((xtc_pid_t, const void *, size_t)); */
 int
@@ -2804,13 +2812,12 @@ xtc_send_owned(xtc_pid_t to, void *buf, size_t size)
 	return __send_ex(NULL, to, buf, size, buf, 0);
 }
 
-/* Owner-qualified xtc_send (see __resolve_on); owner NULL -> XTC_E_INVAL. */
+/* See proc_int.h. */
 int
-__xtc_send_on(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size)
+__xtc_send_user(xtc_loop_t *owner, xtc_pid_t to, const void *data,
+    size_t size, void *owned, int kind)
 {
-	if (owner == NULL)
-		return XTC_E_INVAL;
-	return __send_on(owner, to, data, size);
+	return __send_ex(owner, to, data, size, owned, (unsigned)kind);
 }
 
 /*
@@ -2827,36 +2834,20 @@ __xtc_send_on(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size)
  * ordinary message again.
  */
 int
-__xtc_send_reply_owned(xtc_pid_t to, void *buf, size_t size)
+__xtc_send_reply(xtc_loop_t *owner, xtc_pid_t to, const void *data,
+    size_t size, void *owned, int kind)
 {
-	int mode = XTC_DST_BUG(XTC_DST_BUG_REPLYCAP) ? 0 : SEND_REPLY;
-
-	if (buf == NULL)
-		return XTC_E_INVAL;
-	return __send_ex(NULL, to, buf, size, buf, mode);
+	return __send_ex(owner, to, data, size, owned,
+	    (unsigned)kind | (XTC_DST_BUG(XTC_DST_BUG_REPLYCAP) ? 0 : SEND_MUST));
 }
 
-/* The same, copied and resolved in `owner`'s table (__xtc_send_on). */
-int
-__xtc_send_reply_on(xtc_loop_t *owner, xtc_pid_t to, const void *data,
-    size_t size)
-{
-	int mode = XTC_DST_BUG(XTC_DST_BUG_REPLYCAP) ? 0 : SEND_REPLY;
-
-	if (owner == NULL)
-		return XTC_E_INVAL;
-	return __send_ex(owner, to, data, size, NULL, mode);
-}
-
-/* xtc_send resolved in `owner`'s table (NULL: by pid alone).  sys = 1
- * for a DOWN / link EXIT (bypasses mailbox_cap, see __mbox_deliver_locked),
- * SEND_REPLY for a reply (bypasses it too, not marked ENV_F_SYS); every
- * delivery step below reads it as "bypass" only.
+/* xtc_send resolved in `owner`'s table (NULL: by pid alone).  how: see
+ * SEND_MUST above (it bypasses mailbox_cap, see __mbox_deliver_locked).
  * owned != NULL (== data): xtc_send_owned -- the buffer itself becomes the
  * payload; it is the library's only if the message is queued. */
 static int
 __send_ex(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size,
-    void *owned, int sys)
+    void *owned, unsigned how)
 {
 	struct xtc_proc *p;
 	xtc_loop_t *target;
@@ -2900,8 +2891,7 @@ __send_ex(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size,
 	e->next = NULL;
 	e->from = xtc_self();
 	e->size = size;
-	if (sys == 1)
-		e->flags |= ENV_F_SYS;
+	e->flags |= (how & ~SEND_MUST) << ENV_KIND_SHIFT;
 
 	/* Causal tracing: stamp the envelope with the sender's HLC and
 	 * record the send.  Off the hot path entirely when tracing is
@@ -2920,7 +2910,7 @@ __send_ex(xtc_loop_t *owner, xtc_pid_t to, const void *data, size_t size,
 	XTC_PROBE_MSG_SEND(XTC_PROBE_PID_ID(e->from), XTC_PROBE_PID_GEN(e->from),
 	    XTC_PROBE_PID_ID(to), XTC_PROBE_PID_GEN(to), size);
 
-	rc = __mbox_deliver(p, e, sys, &queued);
+	rc = __mbox_deliver(p, e, (how & SEND_MUST) != 0, &queued);
 	__proc_release(p);
 	/* xtc_send_owned reports the ownership outcome: XTC_OK iff queued.
 	 * (Both wake paths behind a queued message are infallible today, so
@@ -3242,23 +3232,38 @@ __saveq_putback(struct xtc_proc *self, struct envelope *e, int from_save)
  * xtc_recv its tail call).  NULL means: plain match, no outputs.
  */
 struct __recv_opt {
-	int sys_only; /* test only what the library sent */
-	int *out_sys; /* the delivered envelope's sys flag */
+	__xtc_match_kind_fn fmatch; /* instead of match: also told the kind */
+	int sys_only;               /* test only XTC_MK_SYS messages */
+	int *out_kind;              /* the delivered envelope's XTC_MK_* */
 };
 
+/* Does envelope e match a receive whose options o set fmatch or
+ * sys_only. */
+static int
+__env_match_opt(const struct envelope *e, xtc_match_fn match,
+    const struct __recv_opt *o, void *u)
+{
+	int kind = __env_kind(e);
+
+	if (o->sys_only && kind != XTC_MK_SYS)
+		return 0;
+	if (o->fmatch == NULL)
+		return match(__env_payload(e), e->size, u);
+	return o->fmatch(__env_payload(e), e->size, kind, u);
+}
+
 /*
- * The receive core.  match(payload, size, u) picks the envelope.  A
- * receive whose o->sys_only is set skips, untested, every envelope the
- * library did not send (ENV_F_SYS: a DOWN or a link EXIT), so a user
- * message whose bytes look like one is never taken for it.  o->out_sys
- * (may be NULL) is set to that flag for the delivered envelope.  o may
- * be NULL (see struct __recv_opt).
+ * The receive core.  match(payload, size, u) picks the envelope.  With
+ * o->fmatch set instead, fmatch(payload, size, kind, u) picks it, kind
+ * being the envelope's XTC_MK_*, so a user message whose bytes look like
+ * one of the library's can be told from it; o->sys_only tests only
+ * XTC_MK_SYS envelopes.  o may be NULL (see struct __recv_opt).
  */
 static int
 __do_recv(xtc_match_fn match, void *u, const struct __recv_opt *o,
     void **out, size_t *out_size, int64_t timeout_ns)
 {
-	int sys_only = o != NULL && o->sys_only;
+	int opt = o != NULL && (o->sys_only || o->fmatch != NULL);
 	struct xtc_proc *self = __current_proc, *prev_self;
 	struct envelope *e, **link, *mark;
 	int64_t deadline = -1;
@@ -3315,10 +3320,10 @@ __do_recv(xtc_match_fn match, void *u, const struct __recv_opt *o,
 		link = (mark != NULL) ? &mark->next : &self->save_head;
 		/*
 		 * A plain receive runs a loop of its own that only calls
-		 * match: one loop testing sys_only per envelope made gcc
+		 * match: one loop testing the options per envelope made gcc
 		 * schedule the walk worse (11% on a 10,000-message walk).
 		 */
-		if (!sys_only) {
+		if (!opt) {
 			while ((e = *link) != NULL &&
 			    !match(__env_payload(e), e->size, u)) {
 				prev = e;
@@ -3326,8 +3331,7 @@ __do_recv(xtc_match_fn match, void *u, const struct __recv_opt *o,
 			}
 		} else {
 			while ((e = *link) != NULL &&
-			    ((e->flags & ENV_F_SYS) == 0 ||
-			        !match(__env_payload(e), e->size, u))) {
+			    !__env_match_opt(e, match, o, u)) {
 				prev = e;
 				link = &e->next;
 			}
@@ -3385,8 +3389,8 @@ __do_recv(xtc_match_fn match, void *u, const struct __recv_opt *o,
 				break;
 			}
 			(void) __proc_mtx_unlock(&self->mbox_lock);
-			if ((!sys_only || (e->flags & ENV_F_SYS) != 0) &&
-			    match(__env_payload(e), e->size, u))
+			if (opt ? __env_match_opt(e, match, o, u) :
+			          match(__env_payload(e), e->size, u))
 				goto deliver;
 			/* Append to save queue. */
 			e->next = NULL;
@@ -3521,8 +3525,8 @@ deliver:
 		}
 		*out = buf;
 		*out_size = e->size;
-		if (o != NULL && o->out_sys != NULL)
-			*o->out_sys = (e->flags & ENV_F_SYS) != 0;
+		if (o != NULL && o->out_kind != NULL)
+			*o->out_kind = __env_kind(e);
 		/* Causal tracing: advance past the sender's stamp and record
 		 * the receive, linking back to the send via `cause`. */
 		if (XTC_UNLIKELY(__trace_active())) {
@@ -3567,7 +3571,7 @@ int
 __xtc_recv_match_sys(xtc_match_fn fn, void *u, void **out, size_t *out_size,
     int64_t timeout_ns)
 {
-	struct __recv_opt o = { 1, NULL };
+	struct __recv_opt o = { .sys_only = 1 };
 
 	if (fn == NULL)
 		return XTC_E_INVAL;
@@ -3576,13 +3580,26 @@ __xtc_recv_match_sys(xtc_match_fn fn, void *u, void **out, size_t *out_size,
 
 /* See proc_int.h. */
 int
-__xtc_recv_sys(void **out, size_t *out_size, int *out_sys, int64_t timeout_ns)
+__xtc_recv_match_kind(__xtc_match_kind_fn fn, void *u, void **out,
+    size_t *out_size, int64_t timeout_ns)
 {
-	struct __recv_opt o = { 0, out_sys };
+	struct __recv_opt o = { .fmatch = fn };
 
-	if (out_sys == NULL)
+	if (fn == NULL)
 		return XTC_E_INVAL;
-	*out_sys = 0;
+	return __do_recv(NULL, u, &o, out, out_size, timeout_ns);
+}
+
+/* See proc_int.h. */
+int
+__xtc_recv_kind(void **out, size_t *out_size, int *out_kind,
+    int64_t timeout_ns)
+{
+	struct __recv_opt o = { .out_kind = out_kind };
+
+	if (out_kind == NULL)
+		return XTC_E_INVAL;
+	*out_kind = XTC_MK_APP;
 	return __do_recv(__match_first, NULL, &o, out, out_size, timeout_ns);
 }
 

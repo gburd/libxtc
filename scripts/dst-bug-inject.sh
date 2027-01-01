@@ -125,6 +125,10 @@ write_cases() {
 		"79;test_sim_sqlxtc_reopen;1;1;IDREUSE: new table s has id" \
 		"77;test_sim_forged_down;0;1;a forged DOWN restarted a live child" \
 		"78;test_sim_forged_down;0;1;a forged DOWN dropped a live name" \
+		"304;test_sim_forged_down;0;1;a forged message answered an xtc_svr_call" \
+		"305;test_sim_forged_down;0;1;a forged call reached handle_call" \
+		"306;test_sim_forged_down;0;1;a forged message passed for the machine's" \
+		"307;test_sim_forged_down;0;1;a forged add_child request started a child" \
 		> "$1"
 }
 # 1  LOSTWAKE   proc.c drops a mailbox wake     -> lost-wakeup / no quiescence
@@ -215,6 +219,14 @@ write_cases() {
 #               -> an xtc_send of a DOWN's bytes never restarts a live child
 # 78 REG_FORGED_DOWN reg.c reaper acts on a user message shaped like a DOWN
 #               -> an xtc_send of a DOWN's bytes never drops a live name
+# 304 SVR_FORGED_REPLY svr.c an in-proc call takes a user message that ends
+#               in its tag for the reply -> only the server answers a call
+# 305 SVR_FORGED_CALL svr.c a server takes a user message as long as a call's
+#               header for a call -> handle_call runs for callers only
+# 306 FSM_FORGED fsm.c the machine takes a user message for a call, and its
+#               caller one for the reply -> neither is ever forged
+# 307 SUP_FORGED_ADD sup.c a supervisor takes a user message the size of an
+#               add_child request for one -> it runs no function named there
 #
 # Bug 13 fires before slot reuse: setup cancel(handle4) incorrectly finds
 # slot0/handle1. Its terminal callback expects OK but receives ABORTED.

@@ -36,21 +36,48 @@ xtc_loop_t *__xtc_proc_self_loop(xtc_pid_t *out_pid);
 int __xtc_exit_pid_deadline_on(xtc_loop_t *owner, xtc_pid_t target,
     int reason, int64_t timeout_ns, int *out_status);
 
-/* xtc_exit_pid / xtc_send resolved in `owner`'s table only (same owner
- * contract as above; XTC_E_INVAL if owner is NULL). */
+/* xtc_exit_pid resolved in `owner`'s table only (same owner contract as
+ * above; XTC_E_INVAL if owner is NULL). */
 int __xtc_exit_pid_on(xtc_loop_t *owner, xtc_pid_t target, int reason);
-int __xtc_send_on(xtc_loop_t *owner, xtc_pid_t to, const void *data,
-    size_t size);
+
+/*
+ * What a message is, carried in its envelope.  Only the library's own
+ * sends (below) set a kind; every public send, and every frame an
+ * xtc_xproc child receives from its parent, is XTC_MK_APP.  A receiver of
+ * the library's messages decides by the kind and never by the payload:
+ * any sender can choose the payload's bytes.  The one exception is the
+ * drain request, which any proc may send and whose bytes are public
+ * (XTC_APP_SHUTDOWN_MSG).  Each protocol has its own reply kind, because
+ * its tags come from its own counter.
+ */
+enum {
+	XTC_MK_APP = 0,   /* an application's message */
+	XTC_MK_SYS,       /* a DOWN or a link EXIT */
+	XTC_MK_SVR_CALL,  /* xtc_svr_call's request */
+	XTC_MK_SVR_CAST,  /* xtc_svr_cast */
+	XTC_MK_SVR_REPLY, /* xtc_svr_reply to an in-proc caller */
+	XTC_MK_FSM_CALL,  /* xtc_fsm_call's request */
+	XTC_MK_FSM_EVENT, /* xtc_fsm_send */
+	XTC_MK_FSM_REPLY, /* xtc_fsm_reply */
+	XTC_MK_SUP_ADD,   /* xtc_sup_add_child's request */
+	XTC_MK_SUP_REPLY, /* its reply */
+	XTC_MK_REG_MON    /* a registry asks its reaper to watch a pid */
+};
+
+/* xtc_send with a kind (XTC_MK_*), refused as xtc_send is.  owner:
+ * resolve `to` in that loop's table (NULL: by pid alone).  owned: NULL to
+ * copy `data`, or `data` itself to move an __os_malloc'd buffer in as
+ * xtc_send_owned does (ours again on any error). */
+int __xtc_send_user(xtc_loop_t *owner, xtc_pid_t to, const void *data,
+    size_t size, void *owned, int kind);
 
 /* A library reply to an in-proc caller that waits for it (xtc_svr_reply,
- * xtc_fsm_reply, the supervisor's add_child): never refused for a full
- * mailbox or by the simulator's spurious-full buggify, only by a dead
- * caller (see proc.c).  Not marked ENV_F_SYS.  _owned moves buf in as
- * xtc_send_owned does (ours again on error); _on copies data, resolved in
- * owner's table. */
-int __xtc_send_reply_owned(xtc_pid_t to, void *buf, size_t size);
-int __xtc_send_reply_on(xtc_loop_t *owner, xtc_pid_t to, const void *data,
-    size_t size);
+ * xtc_fsm_reply, the supervisor's add_child), and the drain request:
+ * never refused for a full mailbox or by the simulator's spurious-full
+ * buggify, only by a dead receiver (see proc.c).  Arguments as
+ * __xtc_send_user's. */
+int __xtc_send_reply(xtc_loop_t *owner, xtc_pid_t to, const void *data,
+    size_t size, void *owned, int kind);
 
 /* Waits for any fiber (see proc.c): a proc parks as the xtc_proc_* call
  * does, a coroutine parks its task, and off a fiber __xtc_fiber_wait_fd
@@ -126,12 +153,18 @@ void __xtc_pdict_proc_exit(xtc_pid_t pid);
 int __xtc_recv_match_sys(xtc_match_fn fn, void *u, void **out,
     size_t *out_size, int64_t timeout_ns);
 
-/* xtc_recv that also says whether the message is one the library sent:
- * *out_sys is 1 for a DOWN or link EXIT, 0 for anything an xtc_send
- * made, whatever its bytes.  For a receiver that takes every message (a
- * supervisor, the registry reaper) and acts on the library's.  Codes as
- * xtc_recv; XTC_E_INVAL for a NULL out_sys. */
-int __xtc_recv_sys(void **out, size_t *out_size, int *out_sys,
+/* xtc_recv_match whose predicate is also told the message's kind
+ * (XTC_MK_*), for a wait that takes the library's messages. */
+typedef int (*__xtc_match_kind_fn)(const void *data, size_t size, int kind,
+    void *u);
+int __xtc_recv_match_kind(__xtc_match_kind_fn fn, void *u, void **out,
+    size_t *out_size, int64_t timeout_ns);
+
+/* xtc_recv that also reports the message's kind (XTC_MK_*), for a
+ * receiver that takes every message (a server, a supervisor, a state
+ * machine, the registry reaper).  Codes as xtc_recv; XTC_E_INVAL for a
+ * NULL out_kind. */
+int __xtc_recv_kind(void **out, size_t *out_size, int *out_kind,
     int64_t timeout_ns);
 
 /* xtc_exit_pid makes a target parked anywhere runnable (except inside

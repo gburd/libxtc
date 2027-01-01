@@ -405,9 +405,9 @@ xtc_app_shutdown(xtc_app_t *a, int64_t drain_ns, int64_t force_ns,
 	for (i = 0; i < ks->n; i++) {
 		xtc_pid_t v = xtc_atomic_pid_load(&ks->k[i].pid);
 		if (!xtc_pid_is_none(v))
-			(void)__xtc_send_reply_on(atomic_load(&ks->k[i].owner),
-			    v, XTC_APP_SHUTDOWN_MSG,
-			    sizeof XTC_APP_SHUTDOWN_MSG);
+			(void)__xtc_send_reply(atomic_load(&ks->k[i].owner), v,
+			    XTC_APP_SHUTDOWN_MSG, sizeof XTC_APP_SHUTDOWN_MSG,
+			    NULL, XTC_MK_APP);
 	}
 	__wait_kids(a, t0 + drain_ns, 0);
 	if ((rc = __os_calloc((size_t)ks->n + 1, 1, (void **)&forced)) != XTC_OK)

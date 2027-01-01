@@ -120,3 +120,6 @@ test_sim_sqlxtc_reopen  1          1   bug79: a dropped table's id (and rows) re
 # after 8000 ms, 2 add_child replies lost)") and passes clean.  Fixed by
 # "Never refuse a library reply to a waiting in-proc caller".
 test_sim_svr_full       0          1   bug229 REPLYCAP: an svr/fsm/add_child reply to a caller at its mailbox cap is never lost
+# p183/orc.  Seed 1 FAILS on the tree before the fix (all four checks) and on
+# each planted build (-DXTC_DST_INJECT_BUG=304, 305, 306, 307).
+test_sim_forged_down    0          1   bug304/305/306/307: a user message shaped like an svr or fsm reply, a call, or an add_child request was taken for one; fixed "orc: tell the library's messages from others by the envelope"
