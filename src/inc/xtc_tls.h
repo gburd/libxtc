@@ -578,9 +578,12 @@ XTC_API int  xtc_tls_create(xtc_tls_ctx_t *ctx, int fd, xtc_tls_t **out);
  * shape.  What follows from the returned context: its certificate and
  * key, CA and verify mode, CRLs, cipher_list and ciphersuites_13, ALPN
  * list, and its min_version and max_version where they are stricter than
- * the listener's.  What stays the listener's: groups, and the session
- * cache and ticket keys (a session still resumes only under the settings
- * it was made under).
+ * the listener's.  What stays the listener's: groups, the session cache,
+ * and the lifetime of a ticket.  To resume with tickets, set
+ * session_tickets on both, and call xtc_tls_ctx_set_ticket_keys on both
+ * if you call it at all: the returned context's keys are then used.  A
+ * session made through a swap resumes only behind a listener and a
+ * context with the same settings as those two.
  *
  * Contract:
  *   - Return a pointer to one of your pre-created SERVER xtc_tls_ctx_t to
