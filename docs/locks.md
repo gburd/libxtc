@@ -543,7 +543,11 @@ next, and none can release anything because none can proceed.
 The lock manager runs a periodic deadlock detector that walks
 the waits-for graph looking for cycles.  When it finds one, it
 breaks the cycle by aborting one of the lockers in it -- the
-victim.  The victim's `xtc_lock_get` returns
+victim.  A locker waits for the holders of the lock it asked for,
+and also for a waiter queued ahead of it that a holder keeps out,
+so a cycle can close through a queue.  A locker that only waits
+for deadlocked ones is in no cycle and is never the victim.  The
+victim's `xtc_lock_get` returns
 `XTC_E_DEADLK`; the application is responsible for reacting,
 typically by releasing every lock the locker holds and retrying
 the operation that triggered the cycle.
@@ -590,7 +594,10 @@ the cycle to abort.  The application chooses the policy through
                                  tick
     XTC_LOCK_VICTIM_CUSTOM    -- the application supplies the
                                  selection function in
-                                 opts.victim_pick_fn
+                                 opts.victim_pick_fn, which
+                                 runs with the manager locked:
+                                 it must not park or call the
+                                 manager
 
 The choice of policy depends on the workload.  RANDOM avoids
 starvation and is a defensible default.  YOUNGEST tends to abort

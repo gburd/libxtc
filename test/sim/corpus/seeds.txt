@@ -72,6 +72,8 @@ test_sim_swarm          1000       20  smoke: combined fault-set swarm, 20 seeds
 test_sim_wake_park      -          -   smoke: cross-loop wake-of-parked-loop
 test_sim_lockmgr        -          -   smoke: lock-manager mutual exclusion + deadlock
 test_sim_lockmgr        0x5EED0000 1   same-locker re-request granted over a conflicting holder / weakened a held mode (1.49.5); FAILS before the lockmgr dominance fix, see git log -- src/ptc/lock_mgr.c
+test_sim_lockmgr        0x5EED0001 1   32abd888 a waiter passed over by lock.grant.skip_head was stranded: the deadlock storm stopped with every locker waiting
+test_sim_lockmgr        0x5EED0007 1   32abd888 same, the seed that found it
 # sqlxtc log under fiber kills (examples/06_sqlxtc/wal.c, included by the test).
 # Every seed of the default sweep FAILED LIVENESS before the kill mask in
 # wal_commit_any (12/12 first seeds: a killed waiter left on the queue

@@ -273,6 +273,21 @@ runs the cycle-detection algorithm synchronously and aborts any
 victims it finds.  Useful in
 .Dv XTC_LOCK_DETECT_NONE
 mode where the caller drives detection.
+A locker waits for the holders of the lock it asked for, and for any
+waiter queued ahead of it that a holder keeps out; a deadlock is a cycle
+of such waits.
+One locker on each cycle is aborted: its waits return
+.Dv XTC_E_DEADLK
+and its locks are released.
+A locker that only waits for deadlocked ones is not aborted.
+The number aborted is stored in
+.Fa *n_aborted
+if that is not
+.Dv NULL .
+The call uses little stack, however many lockers wait, and no memory but
+the list a custom picker is given; without that
+.Dv XTC_LOCK_VICTIM_DEFAULT
+chooses.
 .Pp
 .Fn xtc_lockmgr_stat
 fills
@@ -339,12 +354,28 @@ typedef int (*xtc_lock_victim_pick_fn)(
     void *user);
 .Ed
 .Pp
-The callback receives the locker IDs in the cycle and returns an
-index in
-.Bq 0 , n_candidates .
+The callback receives the IDs of every locker on the cycle, with no
+upper limit on their number, and returns an index in
+.Bq 0 , n_candidates Ns - Ns 1 .
+Any other value leaves the choice to
+.Dv XTC_LOCK_VICTIM_DEFAULT .
 See
 .Pa examples/04_lockmgr_demo.c
 for a deck-shuffled randomised picker.
+.Pp
+The picker runs with the whole lock manager locked.
+It must return promptly, must not park
+.Pq no Fn xtc_recv , no Fn xtc_proc_sleep , no lock that parks ,
+and must not call the manager;
+.Fn xtc_send
+is allowed.
+Parking in it stops every user of the manager, and hangs the loop when
+the other party needs it.
+To consult another process, keep its latest advice where the picker can
+read it.
+Through 2.9.1 the header said that the picker might call
+.Fn xtc_recv ;
+that hung the loop when the process it waited for used the same manager.
 .Pp
 The picker runs on whichever thread drives detection: the manager's own
 detector thread under

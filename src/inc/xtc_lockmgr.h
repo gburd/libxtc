@@ -87,11 +87,17 @@ typedef enum xtc_lock_victim_policy {
 
 /* Custom victim-picker.  Called when victim policy is
  * XTC_LOCK_VICTIM_CUSTOM and the deadlock detector finds a cycle.
- * The implementation receives the locker IDs participating in the
- * cycle (length n_candidates >= 2) and must return an index in
- * [0, n_candidates).  May call into xtc_proc / xtc_send / xtc_recv
- * during the choice -- e.g. to consult an external decision oracle
- * or a randomness producer.  Must not block indefinitely.
+ * The implementation receives the IDs of every locker on the cycle
+ * (n_candidates >= 2, with no upper limit) and returns an index in
+ * [0, n_candidates).  Any other value leaves the choice to
+ * XTC_LOCK_VICTIM_DEFAULT.
+ *
+ * It runs with the whole lock manager locked.  It must return promptly,
+ * must not park (no xtc_recv, no xtc_proc_sleep, no lock that parks),
+ * and must not call the manager; xtc_send is allowed.  Parking here
+ * stops every user of the manager, and hangs the loop when the other
+ * party needs it.  To consult another process, keep its latest advice
+ * where the picker can read it.
  *
  * NB it runs on whichever thread drives detection: the manager's own
  * detector thread in XTC_LOCK_DETECT_PERIODIC (the default), and the
@@ -296,7 +302,18 @@ XTC_API int  xtc_lock_downgrade(xtc_lockmgr_t *mgr, xtc_locker_t locker,
 XTC_API int  xtc_lock_vec(xtc_lockmgr_t *mgr, xtc_locker_t locker,
                           xtc_lock_req_t *reqs, int n_reqs, int *out_executed);
 
-/* @context ANY */
+/* Break every deadlock there is now: abort one locker of each cycle, by
+ * the victim policy.  That locker's waits return XTC_E_DEADLK and its
+ * locks are released.  A locker is on a cycle when it waits for a holder
+ * of the lock, or for a waiter queued ahead of it that a holder keeps
+ * out, and the chain leads back to it.  A locker that only waits for
+ * deadlocked ones is not aborted.  *n_aborted (may be NULL) is the number
+ * of lockers aborted.  Uses little stack, however many lockers wait, so a
+ * fiber may call it, and no memory but the list a custom picker is given;
+ * without that XTC_LOCK_VICTIM_DEFAULT chooses.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_lockmgr_check_deadlocks(xtc_lockmgr_t *mgr, int *n_aborted);
 
 /* Mark a locker as "failed" (typically because the owning thread
