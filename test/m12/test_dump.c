@@ -337,13 +337,13 @@ gc_loop_thread(void *arg)
 
 /*
  * An overflow by one array larger than the stack, whose low end is the only
- * part used: the fault is well inside the guard, and is an overflow there
- * as much as on the guard's first page.
+ * part used: the fault is near the far end of the guard, and is an overflow
+ * there as much as on the guard's first page.
  */
 static void
 gc_big_array(void *arg)
 {
-	size_t n = xtc_runtime_get_stack_size() + 20 * 1024;
+	size_t n = xtc_runtime_get_stack_size() + 60 * 1024;
 
 	(void)arg;
 	if (xtc_proc_recovery_arm() != 0)

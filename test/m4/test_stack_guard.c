@@ -58,12 +58,13 @@ overflow_fn(void *arg)
 	_exit(7);   /* reached only if the guard did NOT fault */
 }
 
-/* One array 20 KiB bigger than the whole stack, of which only the low end
- * is used: nothing touches the pages in between. */
+/* One array 60 KiB bigger than the whole stack, of which only the low end
+ * is used: nothing touches the pages in between, and the fault is near the
+ * far end of the 64 KiB guard. */
 static void
 big_array_fn(void *arg)
 {
-	size_t n = xtc_runtime_get_stack_size() + 20 * 1024;
+	size_t n = xtc_runtime_get_stack_size() + 60 * 1024;
 	volatile char big[n];
 	(void)arg;
 	big[0] = 1;

@@ -20,7 +20,8 @@
  *
  *	/monitor_reported and /link_reported check the other half: a call
  *	that returns XTC_OK is followed by the DOWN or the EXIT, when the
- *	target exits during the call too.
+ *	target exits during the call too.  /link_refused checks that a
+ *	refused link leaves nothing behind.
  */
 
 #define _GNU_SOURCE
@@ -33,6 +34,7 @@
 #include "xtc_loop.h"
 #include "xtc_exec.h"
 #include "xtc_proc.h"
+#include "os_alloc.h"     /* __os_alloc_set_hook: count allocations */
 
 #define N_LOOPS   4
 #define N_LINKERS 64        /* linker procs spread across the loops */
@@ -122,7 +124,7 @@ test_link_race(const MunitParameter p[], void *d)
 #define LOST_NS   (10000LL * 1000 * 1000)  /* no DOWN by then: lost */
 
 static int g_go;          /* the target runs */
-static int g_races, g_lost, g_refused, g_spawn_rc;
+static int g_races, g_lost, g_refused, g_wrong, g_spawn_rc;
 
 static void
 spin(unsigned n)
@@ -147,6 +149,7 @@ race_watcher(void *arg)
 	int64_t t0 = xtc_clock_mono();
 	xtc_pid_t t;
 	uint64_t ref = 0;
+	xtc_down_info_t di;
 	void *m;
 	size_t n;
 
@@ -165,12 +168,19 @@ race_watcher(void *arg)
 		spin((rnd >> 16) % 400);
 		g_races++;
 		rc = link ? xtc_link(t) : xtc_monitor(t, &ref);
-		if (rc != XTC_OK)
+		if (rc != XTC_OK) {
 			g_refused++;
-		else if (xtc_recv(&m, &n, LOST_NS) == XTC_OK)
-			free(m);
-		else
+		} else if (xtc_recv(&m, &n, LOST_NS) == XTC_OK) {
+			/* It names the target, and the monitor (a link: 0). */
+			di = (xtc_down_info_t)XTC_DOWN_INFO_INIT;
+			if (xtc_down_info(m, n, &di) != XTC_OK ||
+			    !xtc_pid_eq(di.pid, t) ||
+			    di.ref != (link ? 0 : ref))
+				g_wrong++;
+			xtc_free(m);
+		} else {
 			g_lost++;
+		}
 	}
 	(void)xtc_exec_stop(g_exec);
 }
@@ -178,7 +188,7 @@ race_watcher(void *arg)
 static void
 run_races(int link)
 {
-	g_races = g_lost = g_refused = 0;
+	g_races = g_lost = g_refused = g_wrong = 0;
 	munit_assert_int(xtc_exec_create(&(xtc_exec_opts_t){
 	    .size = sizeof(xtc_exec_opts_t), .n_loops = 2 }, &g_exec), ==,
 	    XTC_OK);
@@ -187,10 +197,11 @@ run_races(int link)
 	    (void *)(intptr_t)link, NULL, NULL), ==, XTC_OK);
 	munit_assert_int(xtc_exec_run(g_exec), ==, XTC_OK);
 	xtc_exec_destroy(g_exec);
-	munit_logf(MUNIT_LOG_INFO, "%d races, %d refused, %d lost", g_races,
-	    g_refused, g_lost);
+	munit_logf(MUNIT_LOG_INFO, "%d races, %d refused, %d lost, %d wrong",
+	    g_races, g_refused, g_lost, g_wrong);
 	munit_assert_int(g_spawn_rc, ==, XTC_OK);
 	munit_assert_int(g_lost, ==, 0);
+	munit_assert_int(g_wrong, ==, 0);
 }
 
 static MunitResult
@@ -210,11 +221,75 @@ test_link_reported(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A proc that is refused links to dead ones, again and again, keeps no
+ * entry for them.  The entries come from a cache that asks the allocator
+ * for more only when it has none free.
+ */
+#define REFUSED_N 50000
+static struct __os_alloc_hook g_real;
+static int g_allocs;
+
+static void *
+count_malloc(size_t n)
+{
+	xtc_atomic_fetch_add_i32(&g_allocs, 1, xtc_mo_relaxed);
+	return g_real.malloc(n);
+}
+
+static void *
+count_calloc(size_t n, size_t sz)
+{
+	xtc_atomic_fetch_add_i32(&g_allocs, 1, xtc_mo_relaxed);
+	return g_real.calloc(n, sz);
+}
+
+static void
+refused_proc(void *loop)
+{
+	struct __os_alloc_hook h;
+	xtc_pid_t dead;
+	int i;
+
+	munit_assert_int(xtc_proc_spawn(loop, child_proc, NULL, NULL, &dead),
+	    ==, XTC_OK);
+	(void)xtc_proc_sleep(1000 * 1000);
+	munit_assert_int(__os_alloc_get_hook(&g_real), ==, XTC_OK);
+	h = g_real;
+	h.malloc = count_malloc;
+	h.calloc = count_calloc;
+	munit_assert_int(xtc_link(dead), ==, XTC_E_INVAL);
+	(void)__os_alloc_set_hook(&h);
+	for (i = 0; i < REFUSED_N; i++)
+		if (xtc_link(dead) != XTC_E_INVAL)
+			break;
+	(void)__os_alloc_set_hook(&g_real);
+	munit_assert_int(i, ==, REFUSED_N);
+}
+
+static MunitResult
+test_link_refused(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop;
+	(void)p; (void)d;
+
+	g_allocs = 0;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, refused_proc, loop, NULL, NULL),
+	    ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	munit_assert_int(g_allocs, ==, 0);
+	return MUNIT_OK;
+}
+
 static MunitTest tests[] = {
 	{ "/cross_loop", test_link_race, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/monitor_reported", test_monitor_reported, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/link_reported", test_link_reported, NULL, NULL,
+	    MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/link_refused", test_link_refused, NULL, NULL,
 	    MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
