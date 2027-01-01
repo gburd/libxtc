@@ -1184,8 +1184,9 @@ test_exit_vs_destroy(const MunitParameter p[], void *d)
 /*
  * A full table gives up the entries of destroyed caches and no others: the
  * seven live caches still serve the worker from its magazines, and the
- * ninth, which found the table full before, has the entry of the eighth.  In a fork child the caches it inherited
- * are not in its list of live ones, and keep their entries all the same.
+ * ninth, which found the table full before, has the entry of the eighth.
+ * In a fork child the caches it inherited are not in its list of live
+ * ones, and keep their entries all the same.
  */
 #define KE_N 8                 /* slab.c's TLS_MAGS */
 static xtc_slab_t *g_ke[KE_N + 1];
