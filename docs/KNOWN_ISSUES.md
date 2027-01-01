@@ -6,6 +6,28 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.9.2): a wolfSSL client's TLS 1.2 handshake failed when its ticket was refused
+
+A client that offers a saved session to a server that can no longer open
+the ticket, for example after the server restarted with a new key,
+should get a full handshake.  On wolfSSL, at TLS 1.2, the handshake
+failed.  Measured with wolfSSL 5.7.2 against two `openssl s_server
+-tls1_2` processes: the client saved a session from the first, offered
+it to the second, and got `XTC_E_INTERNAL`.  OpenSSL, GnuTLS, and
+mbedTLS clients connected, and so did wolfSSL's at TLS 1.3.
+
+wolfSSL's client takes the server to have resumed whenever the session
+it offered holds a ticket, and then treats the server's certificate as a
+message out of order, unless its hello carried an empty session ID.
+`xtc_tls_session_set` now clears the session ID it offers.  The call for
+that is in wolfSSL builds made for OpenSSL's whole API, nginx, or
+HAProxy, which the packaged ones are; a build without it keeps the old
+behavior.  2.9.1 has the defect; lts/2.1 has no session calls.
+
+`test_tls_resume` `/restarted_server` offers a ticket to a second server
+with a new key, and to one with tickets off, at TLS 1.2 and at the
+backend's best version.
+
 ## FIXED (main, 2.9.2): on wolfSSL a session from one server context resumed on another
 
 wolfSSL keeps one session cache for the whole process, and a server
