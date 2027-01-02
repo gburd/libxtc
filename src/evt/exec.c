@@ -211,7 +211,6 @@ __xtc_exec_worker(void *arg)
 	loop->owner_set = 1;
 #endif
 	atomic_store_explicit(&loop->running, 1, memory_order_release);
-	__xtc_loop_poll_begin(loop);
 	/* Bias this reactor thread onto the performance (P) cores on
 	 * asymmetric hardware (Apple Silicon); no-op elsewhere. */
 	__os_thread_apply_default_qos();
@@ -322,7 +321,6 @@ __xtc_exec_worker(void *arg)
 			if (!__xtc_inbox_sleep_begin(loop)) {
 				(void)xtc_io_poll(loop->io, evs, 8,
 				    idle_poll_ns, &n_out);
-				__xtc_loop_polled(loop);
 				__xtc_inbox_sleep_end(loop);
 			}
 			atomic_fetch_sub_explicit(&exec->n_idle, 1,

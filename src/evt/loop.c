@@ -33,12 +33,14 @@ void __xtc_rcu_task_gone(xtc_task_t *t); /* rcu.c */
 /* Per-thread cursor -- see loop_int.h. */
 XTC_THREAD_LOCAL xtc_loop_t *__xtc_current_loop = NULL;
 
-/* Out-of-line read for fiber code after a stack switch: see loop_int.h. */
 #if defined(_MSC_VER)
-__declspec(noinline)
+#define LOOP_NOINLINE __declspec(noinline)
 #else
-__attribute__((noinline))
+#define LOOP_NOINLINE __attribute__((noinline))
 #endif
+
+/* Out-of-line read for fiber code after a stack switch: see loop_int.h. */
+LOOP_NOINLINE
 xtc_loop_t *
 __xtc_current_loop_get(void)
 {
@@ -332,7 +334,8 @@ xtc_loop_init(xtc_loop_t **out)
 	int rc;
 
 	if (out == NULL) return XTC_E_INVAL;
-	if ((rc = __os_calloc(1, sizeof(*loop), (void **)&loop)) != XTC_OK)
+	if ((rc = __os_calloc(1, sizeof(struct __loop_alloc),
+	    (void **)&loop)) != XTC_OK)
 		return rc;
 
 	if ((rc = xtc_io_init(&loop->io)) != XTC_OK)        goto fail0;
@@ -782,40 +785,6 @@ __xtc_loop_class_create(xtc_loop_t *loop, int shares, int64_t latency_ns,
 	return XTC_OK;
 }
 
-/* The fairness poll: see __poll_due. */
-#define IO_FAIRNESS_QUANTUM 64u
-#define IO_FAIRNESS_NS      (1000 * 1000LL)
-/* Runs between two clock reads while runs are short. */
-#define IO_FAIRNESS_STRIDE  8u   /* a power of two */
-/* Polls within the time bound until the clock is no longer watched. */
-#define IO_FAIRNESS_SLOW    16
-/* Most polls in a row when the time bound comes due: each returns up to
- * 16 events, and the next chance is a whole long run away. */
-#define IO_FAIRNESS_BATCHES 16
-#ifndef IO_SUBMIT_QUANTUM
-#define IO_SUBMIT_QUANTUM 8u   /* a power of two */
-#endif
-
-/*
- * The loop's poll has just ended after a wait: the time bound on the next
- * fairness poll counts from now.  Under a simulation no clock is read
- * here: its time is counted in __poll_due.
- */
-void
-__xtc_loop_polled(xtc_loop_t *loop)
-{
-	if (!__xtc_sim_active())
-		(void)__os_clock_mono(&loop->poll_ns);
-}
-
-/* A driver (xtc_loop_run, an executor worker) starts to run the loop. */
-void
-__xtc_loop_poll_begin(xtc_loop_t *loop)
-{
-	loop->poll_slow = IO_FAIRNESS_SLOW;   /* until shown short */
-	__xtc_loop_polled(loop);
-}
-
 /*
  * Fire every timer whose deadline has passed.  Allocation-free (the
  * dispatch-path contract); safe to call from both the run-queue-empty
@@ -824,17 +793,15 @@ __xtc_loop_poll_begin(xtc_loop_t *loop)
  * fairness poll: a run queue that never empties (fibers that keep
  * rescheduling -- e.g. a busy reader busy-yielding) would otherwise
  * never let step 2 run, starving a xtc_proc_sleep / recv-timeout /
- * any deadline indefinitely.  Returns XTC_OK with the time it fired them
- * against in *out_now, or a clock error.
+ * any deadline indefinitely.  Returns XTC_OK, or a clock error.
  */
 static int
-__xtc_drain_due_timers(xtc_loop_t *loop, int64_t *out_now)
+__xtc_drain_due_timers(xtc_loop_t *loop)
 {
 	int64_t now_ns;
 	int rc;
 
 	if ((rc = __os_clock_mono(&now_ns)) != XTC_OK) return rc;
-	*out_now = now_ns;
 	for (;;) {
 		xtc_timer_t *due = __xtc_timer_heap_pop_due(loop, now_ns);
 		if (due == NULL) break;
@@ -915,25 +882,32 @@ __xtc_drain_due_timers(xtc_loop_t *loop, int64_t *out_now)
 static int __runq_nonempty(const xtc_loop_t *loop);
 
 /*
- * I/O fairness.  The step returns right after running one task, and the
- * loop's blocking poll comes only once the run queue drains.  A busy run
- * queue (fibers that keep rescheduling -- e.g. a buffer manager spinning
- * while an evictor is blocked on a flush completion) would therefore never
- * let the loop poll, starving the very I/O completion that would break the
- * spin.  So the step also polls, without blocking, after
- * IO_FAIRNESS_QUANTUM runs or about IO_FAIRNESS_NS, whichever comes first.
- * The count alone let 64 runs of 10 ms hold every completed write, ready
- * socket, and due timer of the loop for 0.64 s.
+ * The poll after a long run that yields.
  *
- * Whether or not the run queue is empty right now: fibers that alternate
- * on short timers (each parks with its peer's deadline already due) leave
- * it empty after every run, and step 2 refills it before the blocking poll
- * is ever reached, so no poll ran at all -- a 1-loop sqlxtc test (6
- * readers on 300 us sleeps) reaped its writer's completed aio about once a
- * second (test_aio /timer_churn).  The blocking poll resets the count, so
- * a loop that reaches it pays nothing here.
+ * The step polls for I/O and timers every IO_FAIRNESS_QUANTUM runs while the
+ * run queue is busy.  A fiber that computes and yields keeps it busy, and 64
+ * runs of 10 ms held every completed write, ready socket, and due timer of
+ * the loop for 0.64 s.  So after a run of YIELD_LONG_NS or more that ends in
+ * a yield the step polls at once, before the fiber is queued again.
+ *
+ * Only then.  A loop on which no fiber yields polls as it always did: a poll
+ * that comes while events of the last one are still queued adds more than
+ * were served since, and every timer and message then waits for each
+ * connection that has a request.
  */
-enum { POLL_NOT_DUE, POLL_DUE_RUNS, POLL_DUE_TIME };
+#define YIELD_LONG_NS  (1000 * 1000LL)
+/* Yields between two looks at the clock while they come fast. */
+#define YIELD_STRIDE   8
+/* Runs to time when yields come slowly, and after a long run.  (Long runs
+ * rarer than one in YIELD_SUSPECT can be missed, but then the poll by count
+ * comes between them.) */
+#define YIELD_SUSPECT  64
+#define YIELD_WATCH    1024
+/* Most polls in a row: each returns up to 16 events. */
+#define YIELD_BATCHES  16
+/* xtc_task.run_start_ns between two runs: the last one was long and it
+ * yielded, so the next may be long too. */
+#define YIELDED_LONG   (-1)
 
 /* The virtual clock under the simulator, else 0. */
 static inline int64_t
@@ -946,101 +920,106 @@ __run_vclock(void)
 	return v;
 }
 
+#if !defined(XTC_IO_BACKEND_SIM)
 /*
- * Count the run that just ended and say whether the fairness poll is due.
- * start_ns and end_ns are the clock at the start and end of the run where
- * the caller has read it, else 0; vran_ns is the virtual time the run took
- * under the simulator.
+ * The part of __yield_long that reads a clock.
  *
- * A clock read costs a third of a fiber switch, so one is made after every
- * run only while some runs are long (poll_slow).  While all are short the
- * count comes due first, and a look at the first run after a poll and then
- * every IO_FAIRNESS_STRIDE runs, on the coarse clock, is there to see them
- * turn long: that one time the poll can be as many runs (and a tick) late.
- * A start time that was read anyway (a yield budget is set) is one run old
- * and costs nothing, so there it is one run late.
+ * While yields come fast only every YIELD_STRIDE-th looks, on the coarse
+ * clock.  When that many took YIELD_LONG_NS the next YIELD_SUSPECT runs are
+ * timed from their start (watch), and after a long run that yielded
+ * YIELD_WATCH more.  So when runs turn long the first poll can be
+ * YIELD_STRIDE runs and one more late.  Where the step has read the start of
+ * the run anyway (a yield budget is set) it is one run late at most.
  *
  * A simulation can run on a native library too (xtc_sim_exec_run), on the
- * virtual clock, which jumps between runs.  The time bound is off there,
- * so that a seed keeps its schedule, and no clock is read, whose skew
- * would draw from the seed.
+ * virtual clock, which jumps between runs.  The poll after a long run is
+ * off there, so that a seed keeps its schedule, and no clock is read,
+ * whose skew would draw from the seed.
+ */
+LOOP_NOINLINE
+static int
+__yield_look(xtc_loop_t *loop, int64_t start_ns, int64_t end_ns)
+{
+	struct __loop_poll *p = __loop_poll(loop);
+	int64_t now = start_ns;
+
+	if (__xtc_sim_active())
+		return 0;
+	if (start_ns == 0)
+		(void)__os_clock_mono_coarse(&now);
+	if (now - p->ns >= YIELD_LONG_NS && p->watch == 0)
+		p->watch = YIELD_SUSPECT;
+	p->ns = now;
+	p->left = p->watch > 0 ? 1 : YIELD_STRIDE;
+	if (start_ns == 0 || p->watch == 0)
+		return 0;
+	if (end_ns == 0)
+		(void)__os_clock_mono(&end_ns);
+	if (end_ns - start_ns < YIELD_LONG_NS)
+		return 0;
+	p->watch = YIELD_WATCH;
+	return 1;
+}
+#endif
+
+/*
+ * Did the run that has just ended in a yield take YIELD_LONG_NS or more?
+ * start_ns and end_ns are the clock at its start and end where the step has
+ * read it, else 0; vran_ns is the virtual time it took under the simulator.
  */
 static inline int
-__poll_due(xtc_loop_t *loop, int64_t start_ns, int64_t end_ns, int64_t vran_ns)
+__yield_long(xtc_loop_t *loop, int64_t start_ns, int64_t end_ns,
+    int64_t vran_ns)
 {
-	int due = ++loop->runs_since_poll >= IO_FAIRNESS_QUANTUM ?
-	    POLL_DUE_RUNS : POLL_NOT_DUE;
-
-#if defined(XTC_IO_BACKEND_SIM)
+#if XTC_DST_BUG(XTC_DST_BUG_POLL_RUNS_ONLY)
+	(void)loop;
 	(void)start_ns;
 	(void)end_ns;
-	loop->poll_ns += vran_ns;
-#if XTC_DST_BUG(XTC_DST_BUG_POLL_RUNS_ONLY)
-	return due;   /* planted: count runs, whatever they take */
-#endif
-	return loop->poll_ns >= IO_FAIRNESS_NS ? POLL_DUE_TIME : due;
-#else
 	(void)vran_ns;
-	if (end_ns == 0) {
-		if (loop->poll_slow == 0 && start_ns != 0)
-			end_ns = start_ns;
-		else if (loop->poll_slow == 0 &&
-		    (loop->runs_since_poll & (IO_FAIRNESS_STRIDE - 1u)) != 1)
-			return due;
-		else if (__xtc_sim_active())
-			return due;
-		else if (loop->poll_slow > 0)
-			(void)__os_clock_mono(&end_ns);
-		else
-			(void)__os_clock_mono_coarse(&end_ns);
-	}
-	if (end_ns - loop->poll_ns < IO_FAIRNESS_NS || __xtc_sim_active())
-		return due;
-	return POLL_DUE_TIME;
-#endif
-}
-
-/*
- * The loop polled at now_ns.  If the time bound had passed, watch the
- * clock after every run until IO_FAIRNESS_SLOW polls in a row come sooner
- * than it.  A loop that mixes bursts of short runs with long ones thus
- * stays watched, and the 1,000 or so reads this can waste cost about 2% of
- * the millisecond that led to them.
- */
-static inline void
-__poll_done(xtc_loop_t *loop, int64_t now_ns)
-{
-#if defined(XTC_IO_BACKEND_SIM)
-	(void)now_ns;
-	loop->poll_ns = 0;
+	return 0;
+#elif defined(XTC_IO_BACKEND_SIM)
+	(void)loop;
+	(void)start_ns;
+	(void)end_ns;
+	return vran_ns >= YIELD_LONG_NS;
 #else
-	if (now_ns - loop->poll_ns >= IO_FAIRNESS_NS)
-		loop->poll_slow = IO_FAIRNESS_SLOW;
-	else if (loop->poll_slow > 0)
-		loop->poll_slow--;
-	loop->poll_ns = now_ns;
+	struct __loop_poll *p = __loop_poll(loop);
+
+	(void)vran_ns;
+	if (--p->left > 0 &&
+	    (start_ns == 0 || start_ns - p->ns < YIELD_LONG_NS))
+		return 0;
+	return __yield_look(loop, start_ns, end_ns);
 #endif
-	loop->runs_since_poll = 0;
 }
 
 /*
- * The fairness poll: dispatch what is ready, without blocking, and fire
- * the due timers.  due is what __poll_due returned.  By time it also takes
- * in the wakes other threads have queued (a blocking-pool completion, a
- * message from another loop), so that they too run before the fiber whose
- * long run has just ended.
+ * Poll after a long run that yielded.  Due timers come first, then the wakes
+ * other threads have queued (a blocking-pool completion, a message from
+ * another loop), then one batch of events.  Several batches only if the
+ * fiber's run before this one was long and yielded too (again): it is then
+ * taken for one that goes on computing, and the next chance is a whole run
+ * away.  Where requests compute long and yield once, that many would queue
+ * every connection in front of each timer and message.
+ *
+ * No batch is taken before as many runs as the last poll returned events:
+ * until then some of what it woke is still queued, and a poll after each
+ * long run would add work faster than it is done.
  */
 static void
-__poll_fair(xtc_loop_t *loop, int due)
+__poll_long(xtc_loop_t *loop, int again)
 {
+	struct __loop_poll *p = __loop_poll(loop);
 	xtc_io_event_t evs[16];
 	const int max = (int)(sizeof evs / sizeof evs[0]);
-	int n, i, left = due == POLL_DUE_TIME ? IO_FAIRNESS_BATCHES : 1;
-	int64_t now = 0;
+	int n = max, i, left = again ? YIELD_BATCHES : 1;
 
-	if (due == POLL_DUE_TIME)
-		(void)__xtc_inbox_drain(loop);
-	do {
+	(void)__xtc_drain_due_timers(loop);
+	(void)__xtc_inbox_drain(loop);
+	if (loop->runs_since_poll < p->got)
+		return;
+	loop->runs_since_poll = p->got = 0;
+	for (; n == max && left > 0; left--) {
 		for (i = 0; i < max; i++)
 			evs[i].fd = -1;
 		n = 0;
@@ -1048,18 +1027,14 @@ __poll_fair(xtc_loop_t *loop, int due)
 			break;
 		for (i = 0; i < n; i++)
 			(void)__xtc_loop_dispatch_event(loop, &evs[i]);
-	} while (n == max && --left > 0);
-	/* Same fairness for TIMERS: a busy run queue never empties, so the
-	 * step's own drain never runs -- fire due timers here too, or a
-	 * xtc_proc_sleep / recv-timeout / any deadline is starved
-	 * indefinitely under load. */
-	(void)__xtc_drain_due_timers(loop, &now);
-	__poll_done(loop, now);
+		p->got += (unsigned int)n;
+	}
 }
 
 static int
 __xtc_loop_step(xtc_loop_t *loop)
 {
+	struct __loop_poll *p = __loop_poll(loop);
 	xtc_task_t *t;
 	/* Zeroed, then .fd forced to -1 before each poll: xtc_io_event_t.fd
 	 * is consumed by __xtc_loop_dispatch_event, and an uninitialised 0
@@ -1098,7 +1073,7 @@ __xtc_loop_step(xtc_loop_t *loop)
 #else
 	if ((t = __queue_pop(loop)) != NULL) {
 #endif
-		int verdict, poll_due;
+		int verdict, again;
 		int64_t start_ns = 0, end_ns = 0, v0;
 		/* Buggify: under DST, DEFER this ready task one extra turn --
 		 * re-enqueue it and run a DIFFERENT ready task instead (the
@@ -1143,22 +1118,27 @@ __xtc_loop_step(xtc_loop_t *loop)
 		/* Record this run quantum's start when any time-accounting
 		 * feature is active: the cooperative yield watchdog, the L1
 		 * proportional-share scheduler (needs elapsed to accrue
-		 * vruntime), or the L3 stall watchdog (needs elapsed to detect
-		 * an overrun).  When ALL are off (the default) this is skipped;
-		 * __poll_due then reads the clock itself, rarely. */
+		 * vruntime), the L3 stall watchdog (needs elapsed to detect
+		 * an overrun), or runs that yield have been long lately
+		 * (__yield_look).  When ALL are off (the default) this is
+		 * skipped, so the hot path takes no clock read. */
+		again = t->run_start_ns == YIELDED_LONG;
 		if (loop->yield_budget_ns > 0 || loop->n_classes > 0 ||
-		    loop->stall_budget_ns > 0) {
+		    loop->stall_budget_ns > 0 || p->watch > 0) {
 			(void)__os_clock_mono(&start_ns);
 			t->run_start_ns = start_ns;
-		}
+			if (p->watch > 0)
+				p->watch--;
+		} else if (t->run_start_ns != 0)
+			t->run_start_ns = 0;
 		atomic_store_explicit(&t->state, XTC_TS_RUNNING,
 		    memory_order_release);
 		XTC_PROBE_TASK_RUN_START((uintptr_t)t, loop->exec_id,
 		    t->sched_class);
 #if defined(XTC_IO_BACKEND_URING)
 		/* What was queued for the next poll would sit through a long
-		 * run first, and then complete during another. */
-		if (t->ran_long)
+		 * run first, and complete during another. */
+		if (again)
 			__xtc_io_flush(loop->io);
 #endif
 		v0 = __run_vclock();
@@ -1224,9 +1204,15 @@ __xtc_loop_step(xtc_loop_t *loop)
 				    loop->stall_budget_ns);
 			}
 		}
-		poll_due = __poll_due(loop, start_ns, end_ns,
-		    __run_vclock() - v0);
-		t->ran_long = poll_due == POLL_DUE_TIME;
+		/* Before the yielder is queued again: what the poll wakes would
+		 * otherwise wait for one more of its long runs, every time. */
+		if ((verdict == XTC_TASK_RESCHED ||
+		     XTC_DST_BUG(XTC_DST_BUG_POLL_UNYIELDED)) &&
+		    __yield_long(loop, start_ns, end_ns, __run_vclock() - v0)) {
+			t->run_start_ns = YIELDED_LONG;
+			if (!XTC_DST_BUG(XTC_DST_BUG_POLL_AFTER_REQUEUE))
+				__poll_long(loop, again);
+		}
 		switch (verdict) {
 		case XTC_TASK_DONE:
 			/* A fiber killed or exited inside an RCU read side
@@ -1298,17 +1284,13 @@ __xtc_loop_step(xtc_loop_t *loop)
 			}
 			break;
 		case XTC_TASK_RESCHED:
-			/* Before the yielder is queued again: what the poll
-			 * wakes would otherwise wait for one more of its long
-			 * runs, every time. */
-			if (poll_due == POLL_DUE_TIME &&
-			    !XTC_DST_BUG(XTC_DST_BUG_POLL_AFTER_REQUEUE)) {
-				__poll_fair(loop, poll_due);
-				poll_due = POLL_NOT_DUE;
-			}
 			atomic_store_explicit(&t->state, XTC_TS_SCHEDULED,
 			    memory_order_release);
 			(void)__xtc_loop_enqueue(loop, t);
+#if XTC_DST_BUG(XTC_DST_BUG_POLL_AFTER_REQUEUE)
+			if (t->run_start_ns == YIELDED_LONG)
+				__poll_long(loop, again);
+#endif
 			break;
 		case XTC_TASK_PENDING:
 			/* A cross-thread wake that raced this park (arrived while
@@ -1385,8 +1367,54 @@ __xtc_loop_step(xtc_loop_t *loop)
 		}
 #endif
 
-		if (poll_due != POLL_NOT_DUE)
-			__poll_fair(loop, poll_due);
+		/*
+		 * I/O fairness.  Step 1 returns right after running one task,
+		 * and the caller only polls I/O once the run queue drains.  A
+		 * busy run queue (fibers that keep rescheduling -- e.g. a
+		 * buffer manager spinning while an evictor is blocked on a
+		 * flush completion) would therefore never let the loop poll,
+		 * starving the very I/O completion that would break the spin.
+		 * Interleave a non-blocking poll every IO_FAIRNESS_QUANTUM
+		 * runs so parked completions are dispatched under load.
+		 *
+		 * Whether or not the run queue is empty right now: fibers
+		 * that alternate on short timers (each parks with its peer's
+		 * deadline already due) leave it empty after every run, and
+		 * step 2 refills it before the blocking poll below is ever
+		 * reached, so no poll ran at all -- a 1-loop sqlxtc test
+		 * (6 readers on 300 us sleeps) reaped its writer's completed
+		 * aio about once a second (test_aio /timer_churn).  The blocking
+		 * poll resets the count, so a loop that reaches it pays
+		 * nothing here.
+		 */
+#define IO_FAIRNESS_QUANTUM 64u
+#ifndef IO_SUBMIT_QUANTUM
+#define IO_SUBMIT_QUANTUM 8u   /* a power of two */
+#endif
+		if (++loop->runs_since_poll >= IO_FAIRNESS_QUANTUM) {
+			xtc_io_event_t fevs[16];
+			int fn_out = 0, fi;
+			for (fi = 0; fi < (int)(sizeof fevs / sizeof fevs[0]);
+			    fi++)
+				fevs[fi].fd = -1;
+			loop->runs_since_poll = p->got = 0;
+			if (xtc_io_poll(loop->io, fevs,
+			    (int)(sizeof fevs / sizeof fevs[0]), 0,
+			    &fn_out) == XTC_OK) {
+				for (fi = 0; fi < fn_out; fi++)
+					(void)__xtc_loop_dispatch_event(loop,
+					    &fevs[fi]);
+				p->got = (unsigned int)fn_out;
+			}
+			/* Same fairness for TIMERS: a busy run queue never
+			 * empties, so step 2 (below) never runs -- fire due
+			 * timers here too, or a xtc_proc_sleep / recv-timeout /
+			 * any deadline is starved indefinitely under load.
+			 * (Symmetric with the I/O poll above; found via a
+			 * busy-yielding-reader bench that hung a timer on a
+			 * saturated single loop.) */
+			(void)__xtc_drain_due_timers(loop);
+		}
 #if defined(XTC_IO_BACKEND_URING)
 		else if (verdict == XTC_TASK_RESCHED ||
 		    (loop->runs_since_poll & (IO_SUBMIT_QUANTUM - 1u)) == 0)
@@ -1400,7 +1428,7 @@ __xtc_loop_step(xtc_loop_t *loop)
 	}
 
 	/* 2. Drain due timers. */
-	if ((rc = __xtc_drain_due_timers(loop, &now_ns)) != XTC_OK) return rc;
+	if ((rc = __xtc_drain_due_timers(loop)) != XTC_OK) return rc;
 	if (__runq_nonempty(loop))
 		return XTC_OK;
 
@@ -1481,13 +1509,11 @@ __xtc_loop_step(xtc_loop_t *loop)
 
 	for (i = 0; i < (int)(sizeof evs / sizeof evs[0]); i++)
 		evs[i].fd = -1;
-	__poll_done(loop, now_ns);   /* __xtc_loop_polled moves it past a wait */
+	loop->runs_since_poll = 0;
 	rc = xtc_io_poll(loop->io, evs,
 	    (int)(sizeof evs / sizeof evs[0]), timeout_ns, &n_out);
-	if (timeout_ns != 0) {
-		__xtc_loop_polled(loop);
+	if (timeout_ns != 0)
 		__xtc_inbox_sleep_end(loop);
-	}
 	if (rc != XTC_OK) return rc;
 	XTC_PROBE_LOOP_POLL(loop->exec_id, timeout_ns, n_out);
 
@@ -1528,6 +1554,7 @@ __xtc_loop_step(xtc_loop_t *loop)
 
 	for (i = 0; i < n_out; i++)
 		(void)__xtc_loop_dispatch_event(loop, &evs[i]);
+	p->got = (unsigned int)n_out;
 
 	return XTC_OK;
 }
@@ -1560,7 +1587,6 @@ xtc_loop_run(xtc_loop_t *loop)
 	loop->owner_set = 1;
 #endif
 	atomic_store_explicit(&loop->running, 1, memory_order_release);
-	__xtc_loop_poll_begin(loop);
 
 	while (!atomic_load_explicit(&loop->stop_requested,
 	    memory_order_relaxed)) {

@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdatomic.h>
 #include "xtc.h"
+#include "xtc_aio.h"
 #include "xtc_loop.h"
 #include "xtc_exec.h"
 #include "xtc_proc.h"
@@ -22,9 +23,16 @@
  * Then BUSY, on one loop: a proc computes for a fixed virtual time per run
  * and yields, for ever, so its loop's run queue never drains, and another
  * sleeps.  Each sleep must end when the run it came due in ends, or, where
- * runs are shorter than the loop's 1 ms bound on the time between polls,
- * within that bound and one run.  Planted bugs (xtc_dst_inject.h): 310
+ * runs are shorter than the 1 ms after which a yield makes the loop poll,
+ * within the 64 runs after which it polls anyway and the one already queued
+ * ahead of what that poll wakes.  Planted bugs (xtc_dst_inject.h): 310
  * POLL_RUNS_ONLY, 311 POLL_AFTER_REQUEUE.
+ *
+ * Then SERVED, on one loop: 64 procs that each read a file, whose
+ * completion is ready at the next poll, yield, and then compute for a fixed
+ * virtual time, and no such long run ends in a yield.  A due timer must wait
+ * for about one poll's worth of them (16), and a message and its reply for
+ * hardly any.  Planted bug 313 POLL_UNYIELDED.
  */
 
 #define N_LOOPS   4
@@ -120,7 +128,7 @@ busy_sleeper(void *arg)
 static int
 busy_one(uint64_t seed, int64_t run_ns)
 {
-	int64_t bound = run_ns >= MS ? run_ns : MS + run_ns, late[2];
+	int64_t bound = run_ns >= MS ? run_ns : 65 * run_ns, late[2];
 	long runs[2];
 	int i;
 
@@ -153,6 +161,153 @@ busy_one(uint64_t seed, int64_t run_ns)
 	}
 	if (late[0] != late[1] || runs[0] != runs[1]) {
 		printf("FAIL: the BUSY run did not replay\n");
+		return 1;
+	}
+	return 0;
+}
+
+#define SERVED_CONNS 64
+/* Requests that a timer may wait for (two polls' worth, and two), and a
+ * message with its reply, which needs no poll. */
+#define SERVED_WAIT  34
+#define SERVED_MSG   8
+static struct {
+	int64_t run_ns;
+	int64_t timer_late, msg_took;   /* the worst, the first left out */
+	uint64_t seed;
+	xtc_pid_t ping, pong;
+	int fd, left;
+	long runs;
+} g_s;
+
+static int64_t
+served_rand(void)
+{
+	g_s.seed = g_s.seed * 6364136223846793005ull + 1;
+	return 1 + (int64_t)((g_s.seed >> 33) % (uint64_t)(30 * MS));
+}
+
+static void
+served_conn(void *arg)
+{
+	char c;
+	(void)arg;
+	while (g_s.left > 0 && g_s.runs < 100000) {
+		if (xtc_aio_pread(g_s.fd, &c, 1, 0) != 1)
+			return;
+		/* A run that takes no time and yields, so that there are more
+		 * runs than events: the poll after a long run waits for as
+		 * many runs as the last poll returned events. */
+		xtc_yield();
+		xtc_sim_clock_advance(g_s.run_ns);
+		g_s.runs++;
+	}
+}
+
+static void
+served_sleeper(void *arg)
+{
+	int64_t due, late, ns;
+	int i;
+	(void)arg;
+	for (i = 0; i < BUSY_ROUNDS; i++) {
+		ns = served_rand();
+		due = xtc_clock_mono() + ns;
+		(void)xtc_proc_sleep(ns);
+		late = xtc_clock_mono() - due;
+		if (i > 0 && late > g_s.timer_late)
+			g_s.timer_late = late;
+	}
+	g_s.left--;
+}
+
+static void
+served_pong(void *arg)
+{
+	void *m;
+	size_t n;
+	int i;
+	(void)arg;
+	for (i = 0; i < BUSY_ROUNDS; i++) {
+		if (xtc_recv(&m, &n, -1) != XTC_OK)
+			return;
+		xtc_free(m);
+		(void)xtc_send(g_s.ping, "x", 1);
+	}
+}
+
+static void
+served_ping(void *arg)
+{
+	void *m;
+	size_t n;
+	int64_t t0;
+	int i;
+	(void)arg;
+	g_s.ping = xtc_self();
+	for (i = 0; i < BUSY_ROUNDS; i++) {
+		(void)xtc_proc_sleep(served_rand());
+		t0 = xtc_clock_mono();
+		(void)xtc_send(g_s.pong, "x", 1);
+		if (xtc_recv(&m, &n, -1) != XTC_OK)
+			return;
+		xtc_free(m);
+		if (i > 0 && xtc_clock_mono() - t0 > g_s.msg_took)
+			g_s.msg_took = xtc_clock_mono() - t0;
+	}
+	g_s.left--;
+}
+
+/* One SERVED run at run_ns a request.  0, or 1 after saying what failed. */
+static int
+served_one(uint64_t seed, int64_t run_ns, int fd)
+{
+	int64_t late[2], took[2];
+	long runs[2];
+	int i, k;
+
+	for (i = 0; i < 2; i++) {
+		xtc_exec_t *e = NULL;
+		xtc_loop_t *l;
+		int rc;
+		memset(&g_s, 0, sizeof g_s);
+		g_s.run_ns = run_ns;
+		g_s.seed = seed;
+		g_s.fd = fd;
+		g_s.left = 2;
+		if (xtc_exec_init(&e, 1) != XTC_OK)
+			return 1;
+		l = xtc_exec_loop(e, 0);
+		for (k = 0; k < SERVED_CONNS; k++)
+			(void)xtc_proc_spawn(l, served_conn, NULL, NULL, NULL);
+		(void)xtc_proc_spawn(l, served_sleeper, NULL, NULL, NULL);
+		(void)xtc_proc_spawn(l, served_pong, NULL, NULL, &g_s.pong);
+		(void)xtc_proc_spawn(l, served_ping, NULL, NULL, NULL);
+		/* A latency of 1 ns, no faults: a read completes in a poll and
+		 * not at submit. */
+		xtc_sim_io_faults_enable(1, 1, 0);
+		rc = xtc_sim_exec_run(e, seed, 2000000);
+		xtc_sim_io_faults_disable();
+		(void)xtc_exec_fini(e);
+		if (rc != XTC_OK || g_s.left != 0) {
+			printf("FAIL: the SERVED run did not finish (rc=%d)\n",
+			    rc);
+			return 1;
+		}
+		late[i] = g_s.timer_late;
+		took[i] = g_s.msg_took;
+		runs[i] = g_s.runs;
+	}
+	if (late[0] > SERVED_WAIT * run_ns || took[0] > SERVED_MSG * run_ns) {
+		printf("FAIL: a busy loop held a %s: %lld us a request, timer "
+		    "%lld us late, message and reply %lld us\n",
+		    late[0] > SERVED_WAIT * run_ns ? "timer" : "message",
+		    (long long)(run_ns / 1000), (long long)(late[0] / 1000),
+		    (long long)(took[0] / 1000));
+		return 1;
+	}
+	if (late[0] != late[1] || took[0] != took[1] || runs[0] != runs[1]) {
+		printf("FAIL: the SERVED run did not replay\n");
 		return 1;
 	}
 	return 0;
@@ -207,5 +362,20 @@ main(void)
 				return 1;
 	}
 	printf("OK: a compute fiber holds no timer past its own run\n");
+	{
+		static const int64_t us[] = { 50, 100, 400, 1000, 2000 };
+		FILE *f = tmpfile();
+		size_t i;
+		if (f == NULL || fputc('x', f) == EOF || fflush(f) != 0) {
+			printf("FAIL: no temporary file\n");
+			return 1;
+		}
+		for (i = 0; i < sizeof us / sizeof us[0]; i++)
+			if (served_one(0xC0FFEE + i, us[i] * 1000,
+			    fileno(f)) != 0)
+				return 1;
+		(void)fclose(f);
+	}
+	printf("OK: a busy loop holds no timer or message for every proc\n");
 	return 0;
 }
