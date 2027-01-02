@@ -35,6 +35,19 @@
  *	Isolate.  The Isolate stays a stackless arena struct; only the
  *	courier (bounded by outstanding ops) carries a stack.  This uses
  *	purely public libxtc APIs.
+ *
+ *	A courier uses the fd, and for xtc_tnt_io_send the Isolate's slot,
+ *	until its completion is taken, so undelivered ops are listed twice:
+ *	by slot (slot->ops) and by fd (shard->fd_ops).  A close first
+ *	cancels the shard's ops on its fd, whichever Isolates staged them,
+ *	and runs once they have been delivered: a descriptor number is free
+ *	for the next connection the moment it is closed.  Ops of another
+ *	shard are on that shard's lists, and are missed.  For the same
+ *	reason the shard makes the close(2), not the courier, and only as
+ *	it takes the close off the lists: an op on the next connection
+ *	would otherwise count as one on an fd that is closing.  An Isolate
+ *	that ends cancels all of its ops, and its slot is free once they
+ *	are gone.
  */
 
 #ifndef _GNU_SOURCE
@@ -75,8 +88,12 @@
 #include "xtc_sim.h"
 #include "xtc_dst_inject.h" /* planted bug 291 (no-op in prod) */
 #include "xtc_slab.h"
+#include "xtc_sync.h"
 #include "os_alloc.h"
 #include "os_time.h"
+
+/* The mail-blind xtc_proc_wait_fd (src/ptc/proc.c). */
+int __xtc_proc_wait_fd_only(int, uint32_t, int64_t, uint32_t *);
 
 /* ---- Tunables for this slice -------------------------------------- */
 #define XTC_TNT_MAX_SHARDS       8
@@ -85,6 +102,10 @@
 #define XTC_TNT_COMPLETION_CAP   4096  /* per-shard completion ring depth */
 #define XTC_TNT_XSHARD_CAP 1024 /* per-(src,dst) cross-shard ring; pow2 */
 #define XTC_TNT_DEFAULT_RECVBUF  65536
+/* Chains of a shard's undelivered ops, by fd; a power of two.  Fixed:
+ * numbers are dense, and each op holds a fiber stack, so a shard does not
+ * get to the number of ops at which its chains would be long. */
+#define XTC_TNT_FD_CHAINS        4096
 
 /* ---- Slot states -------------------------------------------------- */
 enum xtc_tnt_slot_state {
@@ -111,9 +132,9 @@ typedef struct xtc_tnt_slot {
 	xtc_tnt_envelope_t   *mbox_head;
 	xtc_tnt_envelope_t   *mbox_tail;
 	uint32_t          mbox_depth;
-	/* The single pending I/O completion that, when reaped, drives a
-	 * WAIT_IO slot back to READY. */
-	uint32_t          io_pending;   /* count of couriers in flight */
+	/* Its I/O ops whose completions the shard has not taken, newest
+	 * first.  The slot goes back to the free list only with none. */
+	struct xtc_tnt_courier_arg *ops;
 } xtc_tnt_slot_t;
 
 /* Per-type arena on a shard. */
@@ -123,6 +144,7 @@ typedef struct xtc_tnt_arena {
 	uint8_t          *store;        /* slot_count * stride Isolate bytes */
 	uint32_t         *free_list;    /* stack of free slot indices */
 	uint32_t          free_top;     /* number of free indices available */
+	uint32_t          n_dying;      /* FREE, but held by their ops */
 	uint32_t          slot_count;
 	/* Round-robin dispatch cursor across READY slots. */
 	uint32_t          cursor;
@@ -131,6 +153,7 @@ typedef struct xtc_tnt_arena {
 /* A completion posted by a courier, drained by the shard. */
 typedef struct xtc_tnt_completion {
 	xtc_tnt_handle_t target;
+	struct xtc_tnt_courier_arg *op; /* the op it ends; NULL: a timer */
 	uint16_t     tag;
 	int          fd;
 	int32_t      result;
@@ -199,6 +222,9 @@ typedef struct xtc_tnt_shard {
 	 * when the runtime stops is freed with the loop, not its arg or its
 	 * io_send_owned buffer.  Guarded by comp_lock. */
 	struct xtc_tnt_courier_arg *couriers;
+	/* The ops whose completions the shard has not taken, chained by
+	 * fd.  The shard fiber's own. */
+	struct xtc_tnt_courier_arg *fd_ops[XTC_TNT_FD_CHAINS];
 
 	/* Self-wake pipe.  Couriers / cross-shard sends write a byte to
 	 * wake the parked shard fiber.  Under deterministic simulation the
@@ -237,6 +263,10 @@ typedef struct xtc_tnt_shard {
 	struct xtc_tnt_spawn_req *spawn_head;
 	struct xtc_tnt_spawn_req *spawn_tail;
 	pthread_mutex_t    spawn_lock;
+	/* Armed timers' args (xtc_tnt_register_timer), so shard_destroy frees
+	 * one whose fiber never ran to completion: a loop stopped with a timer
+	 * pending frees the fiber, not its arg.  Guarded by comp_lock. */
+	struct xtc_tnt_timer_arg *timers;
 
 	atomic_int         stop;
 	uint64_t           ticks;
@@ -371,8 +401,8 @@ static void xtc_tnt_shard_main(void *arg);
 static void xtc_tnt_courier_main(void *arg);
 static xtc_tnt_send_result_t xtc_tnt_deliver(xtc_tnt_shard_t *sh, xtc_tnt_handle_t to,
                                      const xtc_tnt_message_t *m);
-static void xtc_tnt_commit_one_io(xtc_tnt_shard_t *sh, xtc_tnt_handle_t target,
-                              xtc_tnt_staged_io_t *s, xtc_tnt_slot_t *meta);
+static void commit_staged_io(xtc_tnt_shard_t *sh, xtc_tnt_frame_t *fr);
+static void slot_teardown(xtc_tnt_arena_t *ar, uint32_t slot);
 
 /* ---- Small helpers ------------------------------------------------ */
 
@@ -420,6 +450,21 @@ comp_pop(xtc_tnt_shard_t *sh, xtc_tnt_completion_t *out)
 	}
 	(void)__xtc_mtx_unlock(&sh->comp_lock);
 	return ok;
+}
+
+static void shard_wake(xtc_tnt_shard_t *sh);
+
+/* Post a courier's or a timer's completion, and wake the shard.  A full
+ * ring is waited out: a lost completion would leave its Isolate waiting
+ * and its slot held for good. */
+static void
+comp_post(xtc_tnt_shard_t *sh, const xtc_tnt_completion_t *c)
+{
+	while (!comp_push(sh, c)) {
+		shard_wake(sh);
+		(void)xtc_proc_sleep(1000 * 1000);
+	}
+	shard_wake(sh);
 }
 
 static void
@@ -534,7 +579,6 @@ slot_spawn(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, const void *args,
 	meta->type_id = ar->type->id;
 	meta->mbox_head = meta->mbox_tail = NULL;
 	meta->mbox_depth = 0;
-	meta->io_pending = 0;
 
 	/* Run init inside a turn frame so it can use ctx_* calls. */
 	memset(&frame, 0, sizeof(frame));
@@ -555,9 +599,7 @@ slot_spawn(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, const void *args,
 	if (tr.kind == XTC_TNT_CRASH) {
 		/* init failed: reclaim the slot, bump gen. */
 		frame_drop_staged(&frame);
-		meta->state = XTC_TNT_SLOT_FREE;
-		meta->gen = (meta->gen + 1) & XTC_TNT_GEN_MASK;
-		ar->free_list[ar->free_top++] = slot;
+		slot_teardown(ar, slot);
 		*err = XTC_TNT_SPAWN_INIT_FAILED;
 		return XTC_TNT_HANDLE_NONE;
 	}
@@ -567,10 +609,7 @@ slot_spawn(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, const void *args,
 	 * the dispatch loop uses; record the desired post-init state. */
 	switch (tr.kind) {
 	case XTC_TNT_DONE:
-		/* init says done immediately: tear down. */
-		meta->state = XTC_TNT_SLOT_FREE;
-		meta->gen = (meta->gen + 1) & XTC_TNT_GEN_MASK;
-		ar->free_list[ar->free_top++] = slot;
+		/* init says done immediately: torn down below. */
 		break;
 	case XTC_TNT_WAIT_MESSAGE:
 		/* If init queued a message into our own mailbox (a self-send),
@@ -579,8 +618,6 @@ slot_spawn(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, const void *args,
 		    ? XTC_TNT_SLOT_READY : XTC_TNT_SLOT_WAIT_MESSAGE;
 		break;
 	case XTC_TNT_WAIT_IO:
-		/* init staged I/O; commit it (handled by caller-side commit
-		 * below via the frame).  We commit here using the frame copy. */
 		meta->state = XTC_TNT_SLOT_WAIT_IO;
 		break;
 	case XTC_TNT_YIELD:
@@ -589,25 +626,85 @@ slot_spawn(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, const void *args,
 		break;
 	}
 
-	/* Commit any staged I/O from init (the frame is local; replay it). */
-	{
-		int i;
-		for (i = 0; i < frame.n_staged; i++) {
-			xtc_tnt_staged_io_t *s = &frame.staged[i];
-			xtc_tnt_handle_t h = xtc_tnt_handle_make(sh->id, ar->type->id,
-			    slot, meta->gen);
-			xtc_tnt_commit_one_io(sh, h, s, meta);
-		}
-	}
+	/* init's staged I/O is committed whatever init returned, so that an
+	 * init that stages a close and is DONE closes its fd. */
+	commit_staged_io(sh, &frame);
+	if (tr.kind == XTC_TNT_DONE)
+		slot_teardown(ar, slot);
 
-	return xtc_tnt_handle_make(sh->id, ar->type->id, slot, meta->gen);
+	return frame.self;
 }
 
+/* ---- I/O commit (spawn couriers) ---------------------------------- */
+
+/* Courier argument: the op that the courier runs, on its slot's list and
+ * its fd's chain until the shard has taken its completion.  Heap-
+ * allocated, and on shard->couriers until it is freed, so that a stopped
+ * runtime frees it: by the shard once the op is over, or, for a close,
+ * whose courier can have to wait or to run again, by that courier once
+ * the shard has said so (quit).  The shard and its couriers are pinned to
+ * one loop, so these are plain fields. */
+typedef struct xtc_tnt_courier_arg {
+	struct xtc_tnt_courier_arg *prev, *next; /* on shard->couriers */
+	xtc_notify_t     *wake;          /* a close: go or quit is set */
+	xtc_pid_t         pid;
+	int               go;            /* the op may run */
+	int               quit;          /* the op is over: exit */
+	xtc_tnt_shard_t  *shard;
+	/* The op. */
+	struct xtc_tnt_courier_arg *op_prev, *op_next; /* on slot->ops */
+	struct xtc_tnt_courier_arg *fd_next;     /* on shard->fd_ops */
+	xtc_tnt_arena_t  *arena;
+	uint32_t          slot;
+	xtc_tnt_handle_t  target;
+	uint16_t      kind;
+	int           fd;
+	const void   *send_buf;
+	size_t        send_len;
+	void         *owned;         /* io_send_owned buffer: freed at post */
+	int           cancel;        /* complete with -ECANCELED */
+	/* Ordering on the fd: `then` is the close that runs once this op
+	 * has been delivered; a close waits for n_before such ops.  One that
+	 * is staged when the close has started counts too, and the close
+	 * then starts again.  A close of an fd already closing (again)
+	 * closes nothing.  closed: a close that has run. */
+	struct xtc_tnt_courier_arg *then;
+	int           n_before;
+	int           started;
+	int           again;
+	int           closed;
+} xtc_tnt_courier_arg_t;
+
+/* Let ca's courier run its op. */
+static void
+courier_start(xtc_tnt_courier_arg_t *ca)
+{
+	ca->go = ca->started = 1;
+	if (ca->wake != NULL)
+		(void)xtc_notify_signal(ca->wake);
+}
+
+/* End an op soon: its courier completes it with -ECANCELED, unless it
+ * has completed already. */
+static void
+op_cancel(xtc_tnt_courier_arg_t *ca)
+{
+	ca->cancel = 1;
+	(void)xtc_proc_wake(ca->pid);
+}
+
+/*
+ * End slot's Isolate: every handle to it is stale from here on, and its
+ * I/O is cancelled (a close is not: the fd would leak).  The slot goes
+ * back to the free list now, or with the completion of its last op
+ * (op_done): a courier may still be reading a send buffer in it.
+ */
 static void
 slot_teardown(xtc_tnt_arena_t *ar, uint32_t slot)
 {
 	xtc_tnt_slot_t *meta = &ar->slots[slot];
 	xtc_tnt_envelope_t *e, *n;
+	xtc_tnt_courier_arg_t *op;
 
 	/* Drain + free any queued envelopes. */
 	for (e = meta->mbox_head; e != NULL; e = n) {
@@ -619,23 +716,15 @@ slot_teardown(xtc_tnt_arena_t *ar, uint32_t slot)
 	meta->state = XTC_TNT_SLOT_FREE;
 	/* Generation bump: any handle to the old generation is now stale. */
 	meta->gen = (meta->gen + 1) & XTC_TNT_GEN_MASK;
-	ar->free_list[ar->free_top++] = slot;
+	if (meta->ops == NULL) {
+		ar->free_list[ar->free_top++] = slot;
+		return;
+	}
+	ar->n_dying++;
+	for (op = meta->ops; op != NULL; op = op->op_next)
+		if (op->kind != XTC_TNT_IO_TAG_CLOSE_COMPLETE)
+			op_cancel(op);
 }
-
-/* ---- I/O commit (spawn couriers) ---------------------------------- */
-
-/* Courier argument: heap-allocated, owned by the courier while it runs,
- * and on shard->couriers until then so a stopped runtime frees it. */
-typedef struct xtc_tnt_courier_arg {
-	struct xtc_tnt_courier_arg *prev, *next; /* on shard->couriers */
-	xtc_tnt_shard_t  *shard;
-	xtc_tnt_handle_t  target;
-	uint16_t      kind;
-	int           fd;
-	const void   *send_buf;
-	size_t        send_len;
-	void         *owned;         /* io_send_owned buffer: freed at post */
-} xtc_tnt_courier_arg_t;
 
 static void
 courier_link(xtc_tnt_courier_arg_t *ca)
@@ -650,8 +739,9 @@ courier_link(xtc_tnt_courier_arg_t *ca)
 	(void)__xtc_mtx_unlock(&sh->comp_lock);
 }
 
+/* Take ca off shard->couriers and free it. */
 static void
-courier_unlink(xtc_tnt_courier_arg_t *ca)
+courier_free(xtc_tnt_courier_arg_t *ca)
 {
 	xtc_tnt_shard_t *sh = ca->shard;
 	(void)__xtc_mtx_lock(&sh->comp_lock);
@@ -662,149 +752,287 @@ courier_unlink(xtc_tnt_courier_arg_t *ca)
 	if (ca->next != NULL)
 		ca->next->prev = ca->prev;
 	(void)__xtc_mtx_unlock(&sh->comp_lock);
+	xtc_notify_destroy(ca->wake);
+	__os_free(ca);
 }
 
-/* Commit a single staged op by spawning a courier. */
-static void
-xtc_tnt_commit_one_io(xtc_tnt_shard_t *sh, xtc_tnt_handle_t target, xtc_tnt_staged_io_t *s,
-                  xtc_tnt_slot_t *meta)
+/* The chain of sh's undelivered ops that fd is on. */
+static xtc_tnt_courier_arg_t **
+fd_chain(xtc_tnt_shard_t *sh, int fd)
 {
-	xtc_tnt_courier_arg_t *ca = NULL;
-	xtc_proc_opts_t popts = XTC_PROC_OPTS_INIT;
-	xtc_pid_t pid;
+	return &sh->fd_ops[(uint32_t)fd & (XTC_TNT_FD_CHAINS - 1)];
+}
 
-	if (__os_calloc(1, sizeof(*ca), (void **)&ca) != XTC_OK) {
+/* The shard has taken op's completion.  Returns 0 if op is a close that
+ * has to wait for an op staged on its fd since it started: it will
+ * complete again.  Otherwise op is over: closes the fd of a close, starts
+ * the close that waited for op, frees the slot of an ended Isolate with
+ * its last op, frees op, and returns 1. */
+static int
+op_done(xtc_tnt_shard_t *sh, xtc_tnt_courier_arg_t *op)
+{
+	xtc_tnt_arena_t *ar = op->arena;
+	xtc_tnt_slot_t *meta = &ar->slots[op->slot];
+	xtc_tnt_courier_arg_t **link = fd_chain(sh, op->fd);
+
+	if (op->n_before > 0) {
+		op->started = 0;
+		return 0;
+	}
+	while (*link != op)
+		link = &(*link)->fd_next;
+	*link = op->fd_next;
+	if (op->op_prev != NULL)
+		op->op_prev->op_next = op->op_next;
+	else
+		meta->ops = op->op_next;
+	if (op->op_next != NULL)
+		op->op_next->op_prev = op->op_prev;
+	/* Off its chain first: the number may be the next connection's from
+	 * here on. */
+	if (op->kind == XTC_TNT_IO_TAG_CLOSE_COMPLETE && !op->again) {
+		op->closed = 1;
+		(void)close(op->fd);
+	}
+	if (op->then != NULL && --op->then->n_before == 0 &&
+	    !op->then->started)
+		courier_start(op->then);
+	if (meta->ops == NULL && meta->state == XTC_TNT_SLOT_FREE) {
+		ar->n_dying--;
+		ar->free_list[ar->free_top++] = op->slot;
+	}
+	if (op->wake != NULL) {
+		op->quit = 1;
+		(void)xtc_notify_signal(op->wake);
+	} else {
+		courier_free(op);
+	}
+	return 1;
+}
+
+/* A new courier for an op of this kind (NULL: out of memory).  It runs
+ * the op from courier_start() on. */
+static xtc_tnt_courier_arg_t *
+courier_get(xtc_tnt_shard_t *sh, uint16_t kind)
+{
+	xtc_tnt_courier_arg_t *ca;
+	xtc_proc_opts_t popts = XTC_PROC_OPTS_INIT;
+
+	if (__os_calloc(1, sizeof(*ca), (void **)&ca) != XTC_OK)
+		return NULL;
+	ca->shard = sh;
+	popts.name = "tnt-io";
+	courier_link(ca);
+	if ((kind == XTC_TNT_IO_TAG_CLOSE_COMPLETE &&
+	        xtc_notify_create(&ca->wake) != XTC_OK) ||
+	    xtc_proc_spawn(sh->loop, xtc_tnt_courier_main, ca, &popts,
+	        &ca->pid) != XTC_OK) {
+		courier_free(ca);
+		return NULL;
+	}
+	return ca;
+}
+
+/*
+ * Order op, not yet on its fd's chain, against the shard's other ops on
+ * its fd.  A close cancels those before it and waits until each has been
+ * delivered.  While a close is undelivered its fd is closing: another
+ * close waits for it and closes nothing, and any other op is cancelled
+ * before it starts, and the close waits for it as well.  For the handler
+ * of a cancelled op often answers the error with a close, which must
+ * come while the fd is still closing: afterwards the number may name
+ * another connection.
+ */
+static void
+op_order(xtc_tnt_shard_t *sh, xtc_tnt_courier_arg_t *op)
+{
+	xtc_tnt_courier_arg_t *chain = *fd_chain(sh, op->fd), *o;
+
+	for (o = chain; o != NULL; o = o->fd_next)
+		if (o->fd == op->fd && !o->again &&
+		    o->kind == XTC_TNT_IO_TAG_CLOSE_COMPLETE)
+			break;                  /* fd is closing */
+	if (op->kind != XTC_TNT_IO_TAG_CLOSE_COMPLETE) {
+		if (o != NULL) {
+			op->cancel = 1;
+			op->then = o;
+			o->n_before++;
+		}
+		return;
+	}
+	if (o != NULL) {
+		while (o->then != NULL)
+			o = o->then;
+		o->then = op;
+		op->n_before = 1;
+		op->again = 1;
+		return;
+	}
+	for (o = chain; o != NULL; o = o->fd_next)
+		if (o->fd == op->fd && o->then == NULL) {
+			o->then = op;
+			op->n_before++;
+			op_cancel(o);
+		}
+}
+
+/* Commit a single staged op of slot: hand it to a courier. */
+static void
+xtc_tnt_commit_one_io(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, uint32_t slot,
+    xtc_tnt_handle_t target, xtc_tnt_staged_io_t *s)
+{
+	xtc_tnt_slot_t *meta = &ar->slots[slot];
+	xtc_tnt_courier_arg_t *ca = courier_get(sh, s->kind), **chain;
+
+	if (ca == NULL) {
 		if (s->owned != NULL)
 			__os_free(s->owned);
 		return;
 	}
-	ca->shard = sh;
+	ca->arena = ar;
+	ca->slot = slot;
 	ca->target = target;
 	ca->kind = s->kind;
 	ca->fd = s->fd;
 	ca->send_buf = s->send_buf;
 	ca->send_len = s->send_len;
 	ca->owned = s->owned;
-
-	popts.name = "tnt-io";
-	courier_link(ca);
-	if (xtc_proc_spawn(sh->loop, xtc_tnt_courier_main, ca, &popts, &pid)
-	    != XTC_OK) {
-		courier_unlink(ca);
-		if (ca->owned != NULL)
-			__os_free(ca->owned);
-		__os_free(ca);
-		return;
-	}
-	if (meta != NULL)
-		meta->io_pending++;
+	ca->cancel = ca->again = ca->closed = 0;
+	ca->n_before = ca->started = 0;
+	ca->then = NULL;
+	op_order(sh, ca);
+	chain = fd_chain(sh, ca->fd);
+	ca->fd_next = *chain;
+	*chain = ca;
+	ca->op_prev = NULL;
+	if ((ca->op_next = meta->ops) != NULL)
+		meta->ops->op_prev = ca;
+	meta->ops = ca;
+	if (ca->n_before == 0)
+		courier_start(ca);
 }
 
-/* Courier fiber: park on the fd, perform the op, post a completion,
- * wake the shard. */
+/* Park until ca's fd is ready.  Returns 0, or the result that ends the
+ * op: -ECANCELED once it is cancelled or the shard stops, -EIO when the
+ * fd cannot be waited for. */
+static int32_t
+courier_wait(xtc_tnt_courier_arg_t *ca, uint32_t interest)
+{
+	uint32_t revents;
+	int rc;
+
+	for (;;) {
+		if (ca->cancel || atomic_load(&ca->shard->stop))
+			return -ECANCELED;
+		/* Bounded, to look at the stop flag again.  Mail-blind: a
+		 * courier reads no mail, so a message any proc sent it would
+		 * end every later wait at once. */
+		rc = __xtc_proc_wait_fd_only(ca->fd,
+		    interest | XTC_IO_HUP | XTC_IO_ERR, 1000LL * 1000 * 1000,
+		    &revents);
+		if (rc != XTC_OK && rc != XTC_E_AGAIN)
+			return -EIO;
+		/* A wake alone, which is op_cancel's, sets no bit. */
+		if (rc == XTC_OK && revents != 0 && !ca->cancel)
+			return 0;
+	}
+}
+
+/* One recv into a new buffer, given to c. */
+static int32_t
+courier_recv(xtc_tnt_courier_arg_t *ca, xtc_tnt_completion_t *c)
+{
+	const xtc_tnt_spec_t *spec = ca->shard->spec;
+	uint32_t cap = spec->recv_buf_size ? spec->recv_buf_size :
+	    XTC_TNT_DEFAULT_RECVBUF;
+	void *buf = NULL;
+	int32_t rc;
+	ssize_t n;
+
+	do {
+		if ((rc = courier_wait(ca, XTC_IO_READABLE)) != 0) {
+			__os_free(buf);
+			return rc;
+		}
+		if (buf == NULL && __os_malloc(cap, &buf) != XTC_OK)
+			return -ENOMEM;
+		n = recv(ca->fd, buf, cap, MSG_DONTWAIT);  /* XTC_BLOCKING_OK: MSG_DONTWAIT, re-parks on EAGAIN */
+	} while (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
+	if (n > 0) {
+		c->buffer = buf;
+		c->buffer_len = (uint32_t)n;
+	} else {
+		__os_free(buf);
+	}
+	return (int32_t)n;
+}
+
+/* The whole send buffer. */
+static int32_t
+courier_send(xtc_tnt_courier_arg_t *ca)
+{
+	const uint8_t *p = ca->send_buf;
+	size_t total = 0;
+	int32_t rc = courier_wait(ca, XTC_IO_WRITABLE);
+	ssize_t n;
+
+	while (rc == 0 && total < ca->send_len) {
+		n = send(ca->fd, p + total, ca->send_len - total, MSG_DONTWAIT);  /* XTC_BLOCKING_OK: MSG_DONTWAIT, re-parks on EAGAIN */
+		if (n > 0)
+			total += (size_t)n;
+		else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+			rc = courier_wait(ca, XTC_IO_WRITABLE);
+		else
+			return (int32_t)n;
+	}
+	return rc != 0 ? rc : (int32_t)total;
+}
+
+/* Run a courier's op and post its completion.  NB: from the post on, the
+ * op fields are the shard's. */
+static void
+courier_run_op(xtc_tnt_courier_arg_t *ca)
+{
+	xtc_tnt_completion_t c;
+
+	memset(&c, 0, sizeof(c));
+	c.target = ca->target;
+	c.op = ca;
+	c.fd = ca->fd;
+	c.tag = ca->kind;
+	if (ca->kind == XTC_TNT_IO_TAG_RECV_COMPLETE)
+		c.result = courier_recv(ca, &c);
+	else if (ca->kind == XTC_TNT_IO_TAG_SEND_COMPLETE)
+		c.result = courier_send(ca);
+	/* A close is op_done()'s to make. */
+	if (ca->owned != NULL) {
+		__os_free(ca->owned);              /* io_send_owned: sent */
+		ca->owned = NULL;
+	}
+	comp_post(ca->shard, &c);
+}
+
+/* Courier fiber: run its op, which has been started before the fiber
+ * first runs, and leave it to the shard.  A close runs once the shard says
+ * go, and again if the shard says so (op_done()), until the op is over. */
 static void
 xtc_tnt_courier_main(void *arg)
 {
 	xtc_tnt_courier_arg_t *ca = arg;
-	xtc_tnt_shard_t *sh = ca->shard;
-	xtc_tnt_completion_t c;
-	uint32_t interest;
-	uint32_t revents = 0;
 
-	memset(&c, 0, sizeof(c));
-	c.target = ca->target;
-	c.fd = ca->fd;
-	c.tag = ca->kind;
-
-	if (ca->kind == XTC_TNT_IO_TAG_CLOSE_COMPLETE) {
-		close(ca->fd);
-		c.result = 0;
-		goto post;
+	if (ca->wake == NULL) {
+		courier_run_op(ca);
+		return;
 	}
-
-	interest = (ca->kind == XTC_TNT_IO_TAG_SEND_COMPLETE)
-	    ? XTC_IO_WRITABLE : XTC_IO_READABLE;
-	interest |= XTC_IO_HUP | XTC_IO_ERR;
-
-	/* Park until ready (or shard stop -- bounded timeout to re-check). */
 	for (;;) {
-		int rc = xtc_proc_wait_fd(ca->fd, interest,
-		    1000LL * 1000 * 1000, &revents);
-		if (atomic_load(&sh->stop)) {
-			c.result = -ECANCELED;
-			goto post;
-		}
-		if (rc == XTC_OK)
+		while (!ca->go && !ca->quit)
+			(void)xtc_notify_wait(ca->wake, -1);
+		if (ca->quit)
 			break;
-		if (rc != XTC_E_AGAIN) {
-			c.result = -EIO;
-			goto post;
-		}
-		/* timeout: loop and re-check stop */
+		ca->go = 0;
+		courier_run_op(ca);
 	}
-
-	if (ca->kind == XTC_TNT_IO_TAG_RECV_COMPLETE) {
-		void *buf = NULL;
-		ssize_t n;
-		uint32_t cap = sh->spec->recv_buf_size
-		    ? sh->spec->recv_buf_size : XTC_TNT_DEFAULT_RECVBUF;
-		if (__os_malloc(cap, (void **)&buf) != XTC_OK) {
-			c.result = -ENOMEM;
-			goto post;
-		}
-		n = recv(ca->fd, buf, cap, MSG_DONTWAIT);  /* XTC_BLOCKING_OK: MSG_DONTWAIT, fd is ready (courier parked on it) */
-		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-			/* spurious wake; retry once synchronously */
-			n = recv(ca->fd, buf, cap, MSG_DONTWAIT);  /* XTC_BLOCKING_OK: MSG_DONTWAIT */
-		}
-		c.result = (int32_t)n;
-		if (n > 0) {
-			c.buffer = buf;
-			c.buffer_len = (uint32_t)n;
-		} else {
-			__os_free(buf);
-			c.buffer = NULL;
-			c.buffer_len = 0;
-		}
-	} else if (ca->kind == XTC_TNT_IO_TAG_SEND_COMPLETE) {
-		ssize_t total = 0;
-		const uint8_t *p = ca->send_buf;
-		size_t left = ca->send_len;
-		while (left > 0) {
-			ssize_t n = send(ca->fd, p + total, left, MSG_DONTWAIT);  /* XTC_BLOCKING_OK: MSG_DONTWAIT, re-parks on EAGAIN */
-			if (n > 0) {
-				total += n;
-				left -= (size_t)n;
-				continue;
-			}
-			if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-				int rc = xtc_proc_wait_fd(ca->fd,
-				    XTC_IO_WRITABLE | XTC_IO_HUP | XTC_IO_ERR,
-				    1000LL * 1000 * 1000, &revents);
-				if (atomic_load(&sh->stop)) {
-					c.result = -ECANCELED;
-					goto post;
-				}
-				if (rc != XTC_OK && rc != XTC_E_AGAIN) {
-					c.result = -EIO;
-					goto post;
-				}
-				continue;
-			}
-			/* hard error */
-			c.result = (int32_t)n;
-			goto post;
-		}
-		c.result = (int32_t)total;
-	}
-
-post:
-	if (ca->owned != NULL)
-		__os_free(ca->owned);              /* io_send_owned: sent */
-	(void)comp_push(sh, &c);
-	shard_wake(sh);
-	courier_unlink(ca);
-	__os_free(ca);
+	courier_free(ca);
 }
 
 /* ---- Ambient ctx_* API -------------------------------------------- */
@@ -1062,11 +1290,39 @@ xtc_tnt_submit_close(int fd)
 /* Timer: arm a one-shot timer that delivers `tag` back to this Isolate.
  * Implemented with a courier-like fiber that sleeps then posts. */
 typedef struct xtc_tnt_timer_arg {
+	struct xtc_tnt_timer_arg *prev, *next; /* on shard->timers */
 	xtc_tnt_shard_t  *shard;
 	xtc_tnt_handle_t  target;
 	uint64_t      duration_ns;
 	uint16_t      tag;
 } xtc_tnt_timer_arg_t;
+
+static void
+timer_link(xtc_tnt_timer_arg_t *ta)
+{
+	xtc_tnt_shard_t *sh = ta->shard;
+	pthread_mutex_lock(&sh->comp_lock);
+	ta->prev = NULL;
+	ta->next = sh->timers;
+	if (sh->timers != NULL)
+		sh->timers->prev = ta;
+	sh->timers = ta;
+	pthread_mutex_unlock(&sh->comp_lock);
+}
+
+static void
+timer_unlink(xtc_tnt_timer_arg_t *ta)
+{
+	xtc_tnt_shard_t *sh = ta->shard;
+	pthread_mutex_lock(&sh->comp_lock);
+	if (ta->prev != NULL)
+		ta->prev->next = ta->next;
+	else
+		sh->timers = ta->next;
+	if (ta->next != NULL)
+		ta->next->prev = ta->prev;
+	pthread_mutex_unlock(&sh->comp_lock);
+}
 
 static void
 xtc_tnt_timer_main(void *arg)
@@ -1080,8 +1336,8 @@ xtc_tnt_timer_main(void *arg)
 	c.tag = ta->tag;
 	c.fd = -1;
 	c.result = 0;
-	(void)comp_push(ta->shard, &c);
-	shard_wake(ta->shard);
+	comp_post(ta->shard, &c);
+	timer_unlink(ta);
 	__os_free(ta);
 }
 
@@ -1102,9 +1358,12 @@ xtc_tnt_register_timer(uint64_t duration_ns, uint16_t tag)
 	ta->duration_ns = duration_ns;
 	ta->tag = tag;
 	popts.name = "tnt-timer";
-	if (xtc_proc_spawn(sh->loop, xtc_tnt_timer_main, ta, &popts, &pid)
-	    != XTC_OK)
+	timer_link(ta);
+	if (xtc_proc_spawn(sh->loop, xtc_tnt_timer_main, ta, &popts, &pid) !=
+	    XTC_OK) {
+		timer_unlink(ta);
 		__os_free(ta);
+	}
 }
 
 /* External / cross-thread spawn: enqueue a request onto the target
@@ -1153,11 +1412,12 @@ xtc_tnt_spawn_on(uint8_t shard, uint8_t type_id, const void *args,
 /* Commit the staged I/O recorded in `fr` after a handler returned
  * XTC_TNT_WAIT_IO. */
 static void
-commit_staged_io(xtc_tnt_shard_t *sh, xtc_tnt_frame_t *fr, xtc_tnt_slot_t *meta)
+commit_staged_io(xtc_tnt_shard_t *sh, xtc_tnt_frame_t *fr)
 {
 	int i;
 	for (i = 0; i < fr->n_staged; i++)
-		xtc_tnt_commit_one_io(sh, fr->self, &fr->staged[i], meta);
+		xtc_tnt_commit_one_io(sh, fr->arena, fr->slot, fr->self,
+		    &fr->staged[i]);
 }
 
 /* Run the handler for one slot with `msg`, then interpret the
@@ -1195,7 +1455,7 @@ dispatch_slot(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, uint32_t slot,
 		return 1;
 	case XTC_TNT_WAIT_IO:
 		meta->state = XTC_TNT_SLOT_WAIT_IO;
-		commit_staged_io(sh, &frame, meta);
+		commit_staged_io(sh, &frame);
 		return 0;
 	case XTC_TNT_WAIT_MESSAGE:
 		meta->state = (meta->mbox_depth > 0)
@@ -1208,11 +1468,14 @@ dispatch_slot(xtc_tnt_shard_t *sh, xtc_tnt_arena_t *ar, uint32_t slot,
 	}
 }
 
-/* Drain external spawn requests for this shard. */
+/* Drain external spawn requests for this shard.  One that finds its
+ * arena full while a slot is dying waits for that slot, which comes back
+ * with a completion and so with a tick: xtc_tnt_spawn_on has already
+ * told the caller that the request was taken. */
 static void
 drain_spawns(xtc_tnt_shard_t *sh)
 {
-	xtc_tnt_spawn_req_t *head, *req, *n;
+	xtc_tnt_spawn_req_t *head, *req, *n, *keep = NULL, *last = NULL;
 
 	(void)__xtc_mtx_lock(&sh->spawn_lock);
 	head = sh->spawn_head;
@@ -1222,6 +1485,14 @@ drain_spawns(xtc_tnt_shard_t *sh)
 	for (req = head; req != NULL; req = n) {
 		xtc_tnt_arena_t *ar = shard_arena(sh, req->type_id);
 		n = req->next;
+		if (ar != NULL && ar->free_top == 0 && ar->n_dying > 0) {
+			if (keep == NULL)
+				keep = req;
+			else
+				last->next = req;
+			last = req;
+			continue;
+		}
 		if (ar != NULL) {
 			xtc_tnt_spawn_error_t err;
 			(void)slot_spawn(sh, ar, req->args, req->args_size,
@@ -1229,6 +1500,15 @@ drain_spawns(xtc_tnt_shard_t *sh)
 		}
 		__os_free(req);
 	}
+	if (keep == NULL)
+		return;
+	/* Ahead of the requests that came meanwhile. */
+	(void)__xtc_mtx_lock(&sh->spawn_lock);
+	last->next = sh->spawn_head;
+	sh->spawn_head = keep;
+	if (sh->spawn_tail == NULL)
+		sh->spawn_tail = last;
+	(void)__xtc_mtx_unlock(&sh->spawn_lock);
 }
 
 /* Drain completions: deliver each as an I/O message to its target. */
@@ -1243,6 +1523,8 @@ drain_completions(xtc_tnt_shard_t *sh)
 		xtc_tnt_slot_t *meta;
 		xtc_tnt_message_t m;
 
+		if (c.op != NULL && !op_done(sh, c.op))
+			continue;
 		if (ar == NULL) {
 			if (c.buffer)
 				__os_free(c.buffer);
@@ -1255,8 +1537,6 @@ drain_completions(xtc_tnt_shard_t *sh)
 			continue;
 		}
 		meta = &ar->slots[slot];
-		if (meta->io_pending > 0)
-			meta->io_pending--;
 		/* Stale target (torn down while I/O was in flight): drop. */
 		if (meta->state == XTC_TNT_SLOT_FREE ||
 		    meta->gen != xtc_tnt_handle_gen(c.target)) {
@@ -1309,7 +1589,7 @@ drain_completions(xtc_tnt_shard_t *sh)
 				break;
 			case XTC_TNT_WAIT_IO:
 				meta->state = XTC_TNT_SLOT_WAIT_IO;
-				commit_staged_io(sh, &frame, meta);
+				commit_staged_io(sh, &frame);
 				break;
 			case XTC_TNT_WAIT_MESSAGE:
 				meta->state = (meta->mbox_depth > 0)
@@ -1332,9 +1612,9 @@ shard_tick(xtc_tnt_shard_t *sh)
 	int ran = 0;
 	int ai;
 
-	drain_spawns(sh);
 	drain_xshard(sh);
 	drain_completions(sh);
+	drain_spawns(sh);   /* after: a completion can free a slot */
 
 	for (ai = 0; ai < sh->n_arenas; ai++) {
 		xtc_tnt_arena_t *ar = &sh->arenas[ai];
@@ -1487,9 +1767,9 @@ xtc_tnt_shard_main(void *arg)
 		}
 		{
 			uint32_t revents = 0;
-			(void)xtc_proc_wait_fd(sh->wake_rd,
-			    XTC_IO_READABLE,
-			    200LL * 1000 * 1000, &revents);
+			/* Mail-blind, as courier_wait() is. */
+			(void)__xtc_proc_wait_fd_only(sh->wake_rd,
+			    XTC_IO_READABLE, 200LL * 1000 * 1000, &revents);
 			/* Drain the pipe (coalesced wakeups). */
 			while (read(sh->wake_rd, drain, sizeof(drain)) > 0)  /* XTC_BLOCKING_OK: nonblocking pipe drain after a ready wait */
 				;
@@ -1687,6 +1967,7 @@ shard_destroy(xtc_tnt_shard_t *sh)
 {
 	int i;
 	xtc_tnt_spawn_req_t *req, *n;
+	xtc_tnt_completion_t c;
 
 	if (sh == NULL)
 		return;
@@ -1717,14 +1998,32 @@ shard_destroy(xtc_tnt_shard_t *sh)
 		__os_free(e);
 	}
 
+	/* Recvs that completed after the shard's last tick. */
+	while (comp_pop(sh, &c))
+		if (c.buffer != NULL)
+			__os_free(c.buffer);
+
 	/* Couriers parked on their fds when it stopped: their fibers went
-	 * with the loop, their args did not. */
+	 * with the loop, their args did not.  A close the stop came ahead of
+	 * still closes its fd. */
 	while (sh->couriers != NULL) {
 		xtc_tnt_courier_arg_t *ca = sh->couriers;
 		sh->couriers = ca->next;
+		if (ca->kind == XTC_TNT_IO_TAG_CLOSE_COMPLETE && !ca->again &&
+		    !ca->closed)
+			(void)close(ca->fd);
 		if (ca->owned != NULL)
 			__os_free(ca->owned);
+		xtc_notify_destroy(ca->wake);
 		__os_free(ca);
+	}
+
+	/* Timers still armed when the runtime stopped: their fibers were
+	 * freed with the loop, before they could free their args. */
+	while (sh->timers != NULL) {
+		xtc_tnt_timer_arg_t *ta = sh->timers;
+		sh->timers = ta->next;
+		__os_free(ta);
 	}
 
 	/* Drain pending external spawn requests. */

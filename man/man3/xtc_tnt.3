@@ -194,8 +194,51 @@ only if the handler then returns
 .Dv XTC_TNT_WAIT_IO .
 A staged
 .Fn xtc_tnt_io_send
-buffer must live inside the Isolate struct, since it is read at commit
-time after the handler returns.
+buffer must live inside the Isolate struct and stay unchanged until the
+send completes, since it is read as the peer takes the data.
+.Pp
+.Fn xtc_tnt_submit_close
+ends the shard's other operations on
+.Fa fd
+first, whichever Isolates staged them: each completes as it would have, or with
+.Li -ECANCELED
+.Pq a send may then have written part of its buffer ,
+and is delivered before the descriptor is closed, so none of them can
+reach the next connection that gets the number.
+A send staged in the same turn as the close is therefore cancelled:
+close after its
+.Dv XTC_TNT_IO_TAG_SEND_COMPLETE .
+Until the
+.Dv XTC_TNT_IO_TAG_CLOSE_COMPLETE
+is delivered, another close of
+.Fa fd
+closes nothing and completes after the first, so a handler may answer
+every failed completion with a close; any other operation staged on
+.Fa fd
+completes with
+.Li -ECANCELED ,
+before the close.
+Answer that with a close or with nothing: one more operation on
+.Fa fd
+is cancelled as well, and the close waits for it too.
+Through 2.1.15 the close did not wait: a send in flight went on to
+the next connection with the same number.
+.Pp
+An operation that an Isolate on another shard has on
+.Fa fd
+is not seen: the close neither cancels it nor waits for it, and it goes
+on with whatever connection gets the number next.
+That connection may be sent the rest of a send meant for the last one,
+or lose data to its recv.
+So give each Isolate that shares a connection a
+.Xr dup 2
+of its descriptor, to use and to close; the connection ends with the
+last of them.
+A reader and a writer on one shard need that as well: of two operations
+of a shard that wait for one
+.Fa fd ,
+the second fails with
+.Li -EIO .
 .Pp
 Zero copy: the reactor buffer of a
 .Dv XTC_TNT_IO_TAG_RECV_COMPLETE
@@ -251,6 +294,11 @@ telling the shard what the Isolate wants next, not how to schedule it:
 .Bl -tag -width "XTC_TNT_WAIT_MESSAGE" -offset indent
 .It Dv XTC_TNT_DONE
 clean exit; the slot is torn down and its generation bumped.
+Operations still in flight are cancelled, closes excepted, and the slot
+is free once they have ended.
+An
+.Fn xtc_tnt_spawn_on
+that finds the arena full meanwhile waits for it.
 .It Dv XTC_TNT_YIELD
 run again next tick.
 .It Dv XTC_TNT_WAIT_MESSAGE
