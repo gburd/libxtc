@@ -13,7 +13,6 @@ int __os_backtrace_supported __P((void));
 int __os_call_once __P((__os_once_t *, void (*)(void)));
 int __os_calloc __P((size_t, size_t, void **));
 int __os_clock_mono __P((int64_t *));
-int __os_clock_mono_coarse __P((int64_t *));
 int __os_clock_real __P((int64_t *));
 int __os_cond_broadcast __P((__os_cond_t *));
 int __os_cond_destroy __P((__os_cond_t *));

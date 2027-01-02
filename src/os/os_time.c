@@ -213,32 +213,3 @@ __os_sleep_ns(int64_t ns)
 }
 
 #endif  /* _WIN32 vs POSIX */
-
-/*
- * PUBLIC: int __os_clock_mono_coarse __P((int64_t *));
- *
- * __os_clock_mono as of the kernel's last timer tick where that is cheaper
- * to read (Linux: 4 ns against 23 on an x86-64 host), else __os_clock_mono
- * itself.  The same clock, up to a tick (1 to 10 ms) behind and never
- * ahead.  For code that asks often whether some milliseconds have passed
- * and may learn it a tick late.
- */
-int
-__os_clock_mono_coarse(int64_t *out)
-{
-#if defined(__linux__)
-	struct timespec ts;
-	if (out == NULL)
-		return XTC_E_INVAL;
-	if (__xtc_sim_vclock_observed(out))
-		return XTC_OK;
-	if (__xtc_sim_active())
-		__xtc_sim_nondeterminism("real clock (clock_gettime "
-		    "CLOCK_MONOTONIC_COARSE)");
-	if (clock_gettime(CLOCK_MONOTONIC_COARSE, &ts) != 0)
-		return XTC_E_INTERNAL;
-	return __ts_to_ns(&ts, out);
-#else
-	return __os_clock_mono(out);
-#endif
-}
