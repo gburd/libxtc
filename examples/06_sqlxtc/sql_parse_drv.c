@@ -389,6 +389,57 @@ dequote_id(sql_token_t *tok, sql_parse_state_t *st)
 	tok->p = buf; tok->len = o;
 }
 
+const char sql_err_depth[] = "expression nested too deeply";
+
+/* The levels a node counts for when its operand is compiled twice.  The
+ * compiler makes two copies of the operand of BETWEEN, and retries that
+ * of IN (SELECT), so the work doubles with each one nested in another's
+ * operand; this stops at nine of them. */
+#define TWICE_DEPTH 20
+
+static int
+deeper(int d, const sql_expr_t *e)
+{
+	return e != NULL && e->depth > d ? e->depth : d;
+}
+
+/*
+ * Set the depth of every node made since the last call, and fail the
+ * parse on one past SQL_MAX_EXPR_DEPTH.  Called between tokens, when the
+ * grammar's actions have finished with the nodes they made.  The parser
+ * works bottom up, so the nodes under one were made, and have their
+ * depth, before it: no recursion here.
+ */
+static void
+set_depths(sql_parse_state_t *st)
+{
+	const sql_exprlist_item_t *it;
+	const sql_case_arm_t *arm;
+	sql_expr_t *e;
+	int d;
+
+	for (e = st->made; e != NULL; e = e->made_next) {
+		d = deeper(0, e->a);
+		if (e->op == SX_E_BETWEEN ||
+		    (e->op == SX_E_IN_SELECT && e->a != NULL))
+			d += TWICE_DEPTH - 1;
+		d = deeper(deeper(deeper(d, e->b), e->c), e->els);
+		for (it = e->list != NULL ? e->list->head : NULL; it != NULL;
+		     it = it->next)
+			d = deeper(d, it->expr);
+		for (arm = e->arms; arm != NULL; arm = arm->next)
+			d = deeper(deeper(d, arm->when), arm->then);
+		e->depth = d + 1;
+		if (e->depth > SQL_MAX_EXPR_DEPTH) {
+			st->error = 1;
+			st->err_msg = sql_err_depth;
+			break;
+		}
+	}
+	st->made = NULL;
+	st->made_end = &st->made;
+}
+
 /*
  * Core: run the push parser over `sql`, filling `st` (which the caller
  * has initialized with an arena).  Returns 0 on accept, -1 on lex/parse
@@ -403,6 +454,7 @@ sql_parse_run(const char *sql, size_t len, sql_parse_state_t *st)
 
 	parser = SqlParseAlloc(malloc);
 	if (!parser) { st->error = 1; st->err_msg = "oom"; return -1; }
+	st->made_end = &st->made;
 
 	for (;;) {
 		int t = lex_next(&lex, &tok);
@@ -420,11 +472,13 @@ sql_parse_run(const char *sql, size_t len, sql_parse_state_t *st)
 			if (st->error) break;
 		}
 		SqlParse(parser, t, tok, st);
+		if (!st->error) set_depths(st);
 		if (st->error) break;
 	}
 	if (!st->error) {
 		sql_token_t z = { NULL, 0, NULL, 0 };
 		SqlParse(parser, 0, z, st);   /* end-of-input */
+		if (!st->error) set_depths(st);
 	}
 	SqlParseFree(parser, free);
 	return st->error ? -1 : 0;

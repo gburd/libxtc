@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """End-to-end Quack protocol smoke test."""
 import json
+import select
 import socket
 import sys
+import time
 
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 15433
@@ -127,6 +129,118 @@ def main():
     # Connection survives error
     cols, rows, n = c.query("SELECT 42")
     check("survive after err", rows == [[42]])
+
+    # A statement nested too deeply is refused before it overflows the
+    # connection's stack, and the connection survives.
+    cols, rows, n = c.query("SELECT 1" + "+1" * 199)
+    check("expression 200 deep", rows == [[200]])
+    c.query("CREATE VIEW v0 AS SELECT 1 AS x")
+    for i in range(1, 30):
+        c.query("CREATE VIEW v%d AS SELECT x FROM v%d" % (i, i - 1))
+    c.query("CREATE VIEW loop AS SELECT x FROM loop")
+    cols, rows, n = c.query("SELECT x FROM v3")
+    check("view over views", rows == [[1]])
+    for name, sql in (
+            ("expression 201 deep", "SELECT 1" + "+1" * 200),
+            ("expression 90001 deep", "SELECT 1" + "+1" * 90000),
+            ("AND 90001 deep", "SELECT 1" + " AND 1" * 90000),
+            ("BETWEEN 30 deep", "SELECT 1" + " BETWEEN 0 AND 2" * 30),
+            ("SELECT 26 deep", "SELECT " + "(SELECT " * 25 + "1" + ")" * 25),
+            ("SELECT with a view 30 deep", "SELECT x FROM v29"),
+            ("SELECT with a view of itself", "SELECT x FROM loop"),
+            ("INSERT from a view of itself",
+             "INSERT INTO t SELECT x, x FROM loop")):
+        try:
+            c.query(sql)
+            check(name + " refused", False)
+        except RuntimeError as e:
+            check(name + " refused", "nested too deeply" in str(e))
+    # A subquery refused where its value is used reads as NULL there: the
+    # statement must fail all the same, and store nothing.
+    c.query("CREATE TABLE deep(id INTEGER PRIMARY KEY, v INT)")
+    c.query("INSERT INTO deep VALUES (1, 1)")
+    src = ("SELECT id, EXISTS (SELECT 1 FROM deep b WHERE b.id = deep.id)"
+           + "+1" * 198 + " AS x FROM deep")
+    wrong = 0
+    for n in range(12):
+        try:
+            c.query("INSERT INTO deep SELECT id + %d, x FROM (%s)"
+                    % (n + 1, src))
+        except RuntimeError as e:
+            wrong += "nested too deeply" not in str(e)
+        cols, rows, _ = c.query("SELECT v FROM deep WHERE id > 1")
+        wrong += any(r != [199] for r in rows)
+        c.query("DELETE FROM deep WHERE id > 1")
+        src = "SELECT id, x FROM (%s)" % src
+    check("no row from a refused subquery", wrong == 0)
+
+    # The operand of BETWEEN is compiled twice, so nine of them are 512
+    # copies, in each SELECT of a nest.  Two such SELECTs run; three are
+    # refused, by whatever way the statement reaches them.
+    def nest(levels, per):
+        e = "1"
+        for _ in range(levels):
+            e = "(SELECT " + e + " BETWEEN 0 AND 2" * per + ")"
+        return e
+    for levels, per in ((2, 9), (3, 6), (8, 2)):
+        cols, rows, n = c.query("SELECT " + nest(levels, per))
+        check("%d SELECTs of %d BETWEEN" % (levels, per), rows == [[1]])
+    c.query("CREATE VIEW d0 AS SELECT 1%s AS x" % (" BETWEEN 0 AND 2" * 9))
+    for i in range(1, 3):
+        c.query("CREATE VIEW d%d AS SELECT (SELECT x FROM d%d)%s AS x"
+                % (i, i - 1, " BETWEEN 0 AND 2" * 9))
+    for name, sql in (
+            ("3 SELECTs of 9 BETWEEN", "SELECT " + nest(3, 9)),
+            ("3 views of 9 BETWEEN", "SELECT x FROM d2"),
+            ("INSERT of 3 SELECTs", "INSERT INTO deep SELECT 9, " + nest(3, 9)),
+            ("UPDATE to 3 SELECTs", "UPDATE deep SET v = " + nest(3, 9))):
+        try:
+            c.query(sql)
+            check(name + " refused", False)
+        except RuntimeError as e:
+            check(name + " refused", "too complex" in str(e))
+    cols, rows, n = c.query("SELECT id, v FROM deep")
+    check("the refused writes stored nothing", rows == [[1, 1]])
+    # A correlated subquery is compiled again for each row: many rows are
+    # not a complex statement.
+    c.query("INSERT INTO deep VALUES "
+            + ",".join("(%d, 1)" % i for i in range(2, 3001)))
+    cols, rows, n = c.query(
+        "SELECT sum(y) FROM (SELECT (SELECT b.v%s FROM deep b "
+        "WHERE b.id = deep.id) AS y FROM deep)" % (" BETWEEN 0 AND 2" * 9))
+    check("correlated subquery over 3000 rows", rows == [[3000]])
+
+    # A pattern of many wildcards needs no stack of its own, and one that
+    # does not match gives up in the product of the two lengths.
+    many = 200000
+    cols, rows, n = c.query(
+        "SELECT '%s' LIKE '%s'" % ("a" * many, "%a" * many))
+    check("LIKE with 200000 wildcards", rows == [[1]])
+    cols, rows, n = c.query(
+        "SELECT glob('%s', '%s')" % ("*a" * many, "a" * many))
+    check("GLOB with 200000 wildcards", rows == [[1]])
+    cols, rows, n = c.query(
+        "SELECT '%s' LIKE '%s', glob('%s', '%s')" % (
+            "a" * 3000, "a%" * 200 + "b", "a*" * 200 + "[b]", "a" * 3000))
+    check("200 wildcards and no match", rows == [[0, 0]])
+    cols, rows, n = c.query(
+        "SELECT instr('%s', '%sb'), length(trim('%s', '%sa')), "
+        "length(replace('%s', '%sb', 'x'))" % (
+            "a" * 9000, "a" * 4500, "a" * 400000, "b" * 400000,
+            "a" * 9000, "a" * 4500))
+    check("long instr, trim and replace", rows == [[0, 0, 9000]])
+    # While such a match runs, the loop's other clients are served.
+    c2 = Client(PORT)
+    for name, sql in (
+            ("LIKE", "SELECT '%s' LIKE '%%%sb'" % ("a" * 200000, "a" * 2000)),
+            ("GLOB", "SELECT glob('*[%s]b', '%s')" % ("a" * 2000, "a" * 100000))):
+        c2.send(q=sql)
+        time.sleep(0.1)
+        c.query("SELECT 1")
+        early = select.select([c2.s], [], [], 0)[0] == []
+        cols, rows, n = c2.result()
+        check("served during a long " + name, early and rows == [[0]])
+    c2.close()
 
     # Row size limit: a row just under it stores and reads back; one over
     # it is refused with an error that names the limit (not "unsupported

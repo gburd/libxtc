@@ -52,71 +52,111 @@
 #include "xtc.h"             /* XTC_OK */
 #include "xtc_exec.h"        /* V2: morsel-parallel workers, one per loop */
 
+/* The steps a SQL function takes between yields, so that a statement with
+ * a long string does not hold the loop: well under a millisecond. */
+#define VX_SLICE (64u * 1024u)
+
+/* Count n steps.  NB: a kill that is pending does not end the function
+ * early: a write would store the value it returned. */
+static void
+slice(size_t *steps, size_t n)
+{
+	if ((*steps += n) < VX_SLICE) return;
+	*steps = 0;
+	xtc_yield();
+}
+
+static int
+fold(char c)
+{
+	return c >= 'A' && c <= 'Z' ? c + 32 : c;
+}
+
 /* Native ASCII pattern matchers (no SQLite).  xs_like: '%' matches any
  * run, '_' any one byte, ASCII case-insensitive (SQLite's default LIKE).
  * xs_glob: '*' any run, '?' any one byte, '[set]' a class (with ranges
  * and a leading '^' negation), case-sensitive.  Both return 1 on a full
- * match.  Recursive on the wildcard, iterative otherwise -- patterns
- * here are short. */
+ * match.
+ *
+ * On a mismatch they go back to the last wildcard and let it take one
+ * byte more.  An earlier one need not be tried again: what follows it has
+ * matched at the first place it could, which leaves the most for the
+ * rest.  So they need no recursion, and take at most the product of the
+ * two lengths in steps. */
 static int
 xs_like(const char *p, const char *s, char esc)
 {
-	while (*p) {
-		int lit = 0;
-		char a, b;
-		if (esc != '\0' && *p == esc) {   /* ESCAPE: next char is literal */
-			if (*++p == '\0') return 0;
-			lit = 1;
-		} else if (*p == '%') {
+	const char *wp = NULL, *ws = NULL;   /* after the last '%'; its run's end */
+	size_t steps = 0;
+
+	for (;;) {
+		int lit = esc != '\0' && *p == esc;   /* next char is literal */
+		slice(&steps, 1);
+		if (lit && p[1] == '\0') return 0;
+		if (!lit && *p == '%') {
 			while (*p == '%') p++;          /* collapse runs */
-			if (*p == '\0') return 1;        /* trailing % matches rest */
-			for (; *s; s++)
-				if (xs_like(p, s, esc)) return 1;
-			return 0;
+			if (*p == '\0') return 1;       /* trailing % matches rest */
+			wp = p; ws = s;
+			continue;
 		}
-		if (*s == '\0') return 0;
-		if (lit || *p != '_') {
-			a = *p; b = *s;
-			if (a >= 'A' && a <= 'Z') a += 32;
-			if (b >= 'A' && b <= 'Z') b += 32;
-			if (a != b) return 0;
+		if (*s == '\0') return *p == '\0';
+		if (*p != '\0' && ((!lit && *p == '_') || fold(p[lit]) == fold(*s))) {
+			p += 1 + lit; s++;
+			continue;
 		}
-		p++; s++;
+		if (wp == NULL) return 0;
+		p = wp; s = ++ws;
 	}
-	return *s == '\0';
 }
+
+/* Does the class at p ("[set]") have c in it?  *end is set to what follows
+ * the class.  -1 if it is not closed. */
+static int
+glob_class(const char *p, char c, const char **end)
+{
+	const unsigned char *q = (const unsigned char *)p + 1;
+	unsigned char u = (unsigned char)c;
+	int neg = 0, matched = 0;
+
+	if (*q == '^') { neg = 1; q++; }
+	for (; *q && *q != ']'; q++) {
+		if (q[1] == '-' && q[2] && q[2] != ']') {
+			if (u >= q[0] && u <= q[2]) matched = 1;
+			q += 2;
+		} else if (*q == u) matched = 1;
+	}
+	if (*q != ']') return -1;
+	*end = (const char *)q + 1;
+	return matched != neg;
+}
+
 static int
 xs_glob(const char *p, const char *s)
 {
-	while (*p) {
+	const char *wp = NULL, *ws = NULL;   /* as in xs_like, for '*' */
+	size_t steps = 0;
+
+	for (;;) {
+		const char *next = p + 1;
+		int m;
 		if (*p == '*') {
 			while (*p == '*') p++;
 			if (*p == '\0') return 1;
-			for (; *s; s++)
-				if (xs_glob(p, s)) return 1;
-			return 0;
+			wp = p; ws = s;
+			continue;
 		}
-		if (*s == '\0') return 0;
-		if (*p == '?') { p++; s++; continue; }
-		if (*p == '[') {
-			const char *q = p + 1;
-			int neg = 0, matched = 0;
-			if (*q == '^') { neg = 1; q++; }
-			for (; *q && *q != ']'; q++) {
-				if (q[1] == '-' && q[2] && q[2] != ']') {
-					if ((unsigned char)*s >= (unsigned char)q[0] &&
-					    (unsigned char)*s <= (unsigned char)q[2]) matched = 1;
-					q += 2;
-				} else if (*q == *s) matched = 1;
-			}
-			if (*q != ']') return 0;          /* malformed class */
-			if (matched == neg) return 0;
-			p = q + 1; s++; continue;
+		if (*s == '\0') return *p == '\0';
+		m = *p == '[' ? glob_class(p, *s, &next) :
+		    *p == '?' || *p == *s;
+		if (m < 0) return 0;
+		slice(&steps, (size_t)(next - p));
+		if (m) {
+			p = next; s++;
+			continue;
 		}
-		if (*p != *s) return 0;
-		p++; s++;
+		if (wp == NULL) return 0;
+		p = wp; s = ++ws;
 	}
-	return *s == '\0';
 }
 
 /* ---- arena ------------------------------------------------------- */
@@ -2034,6 +2074,7 @@ compile_scalar_subquery(struct vx_compiler *c, const sql_expr_t *e)
  * literal list. */
 #define VX_IN_SELECT_MAX 4096
 
+static int too_big(struct vx_compiler *c, size_t n);           /* fwd */
 static int cmp_vals(const vx_cell_t *a, const vx_cell_t *b);   /* fwd */
 static int sort_cmp(const vx_cell_t *a, const vx_cell_t *b);   /* fwd */
 
@@ -2112,6 +2153,7 @@ compile_in_select(struct vx_compiler *c, const sql_expr_t *e)
 	if (n->args == NULL) { vx_result_free(r); c->fail = 1; return NULL; }
 
 	nrow = vx_result_nrow(r);
+	if (too_big(c, (size_t)nrow)) { vx_result_free(r); c->fail = 1; return NULL; }
 	for (ri = 0; ri < nrow; ri++) {
 		vx_expr_t *v;
 		if (cnt >= VX_IN_SELECT_MAX) { vx_result_free(r); c->fail = 1; return NULL; }
@@ -2206,10 +2248,36 @@ cmp_affinity_gate(struct vx_compiler *c, vx_expr_t *a, vx_expr_t *b)
 static vx_expr_t *agg_resolve(struct vx_compiler *c, const sql_expr_t *e,
                               int *handled);
 
+/* The expression nodes one statement may compile, counting those of its
+ * subqueries and views each time they are compiled.  A node takes at least
+ * a byte of the text, so a line of 1 MiB has about a million at most if each
+ * is compiled once.  The operand of BETWEEN and IN (SELECT) is compiled
+ * twice, so the count doubles at each level of them, and a subquery in the
+ * operand starts a new expression, whose depth the parser counts from 1. */
+#define VX_MAX_NODES 2000000
+
+/* A subquery's syntax tree is walked (and its text copied) each time it is
+ * compiled, before any node of it is.  Walking this many bytes of it costs
+ * no more than compiling one node. */
+#define VX_NODE_SRC 16
+
+/* Count n nodes against the statement, and let the loop's other fibers run
+ * now and then.  1 if the statement must stop here. */
+static int
+too_big(struct vx_compiler *c, size_t n)
+{
+	if (c->st == NULL || c->st->db == NULL) return 0;
+	return xstore_stmt_too_big(c->st->db, n, VX_MAX_NODES);
+}
+
 static vx_expr_t *
 compile_expr(struct vx_compiler *c, const sql_expr_t *e)
 {
-	if (c->fail || e == NULL) { c->fail = 1; return NULL; }
+	if (c->fail || e == NULL || too_big(c, 1 +
+	    (e->sel != NULL ? e->srclen / VX_NODE_SRC : 0))) {
+		c->fail = 1;
+		return NULL;
+	}
 
 	if (c->ag != NULL && c->ag->grouping) {
 		int handled;
@@ -2894,6 +2962,23 @@ utf8_len(const uint8_t *p, uint32_t nbytes)
 	return nc;
 }
 
+/* Run correlated subquery e for one row.  It is compiled again each time,
+ * which does not count against the statement: a big table has many rows,
+ * and the trial run (build_corr_stmt) has counted it once. */
+static int
+run_corr(const struct vx_stmt *st, const vx_expr_t *e, const vx_cell_t *row,
+         vx_result_t **r)
+{
+	vx_cell_t binds[VX_CORR_MAX];
+	size_t nodes = xstore_stmt_nodes(st->db);
+	int i, rc;
+	for (i = 0; i < e->nargs && i < VX_CORR_MAX; i++)
+		binds[i] = row[e->bindcol[i]];
+	rc = vx_run_p(st->db, st->corrsql[e->col], binds, e->nargs, 1, r, NULL);
+	xstore_stmt_nodes_set(st->db, nodes);
+	return rc;
+}
+
 static void
 eval(const struct vx_stmt *st, const vx_expr_t *e,
      const vx_cell_t *row, struct vx_arena_blk **arena, vx_cell_t *out)
@@ -3093,12 +3178,8 @@ eval(const struct vx_stmt *st, const vx_expr_t *e,
 		/* Re-run the parameterized correlated subquery through vexec: bind
 		 * each ? from the current outer row, run, take the scalar (first
 		 * column of the first row, or NULL if no row). */
-		vx_cell_t binds[VX_CORR_MAX];
 		vx_result_t *r = NULL;
-		int i, rc;
-		for (i = 0; i < e->nargs && i < VX_CORR_MAX; i++)
-			binds[i] = row[e->bindcol[i]];
-		rc = vx_run_p(st->db, st->corrsql[e->col], binds, e->nargs, 1, &r, NULL);
+		int rc = run_corr(st, e, row, &r);
 		if (rc != 1 || r == NULL) { if (r) vx_result_free(r); out->type = VX_NULL; return; }
 		if (vx_result_nrow(r) == 0) { out->type = VX_NULL; vx_result_free(r); return; }
 		switch (vx_result_type(r, 0, 0)) {
@@ -3126,14 +3207,11 @@ eval(const struct vx_stmt *st, const vx_expr_t *e,
 		 * for membership over every result row with SQL 3-valued logic: a
 		 * NULL operand -> NULL; a match -> 1; no match but a NULL element
 		 * seen -> NULL; else 0.  NOT IN (lit.i) negates, keeping NULL. */
-		vx_cell_t binds[VX_CORR_MAX];
 		vx_result_t *r = NULL;
 		vx_cell_t a; int i, nr, res = 0, saw_null = 0, rc;
 		eval(st, e->a, row, arena, &a);
 		if (a.type == VX_NULL) { out->type = VX_NULL; return; }
-		for (i = 0; i < e->nargs && i < VX_CORR_MAX; i++)
-			binds[i] = row[e->bindcol[i]];
-		rc = vx_run_p(st->db, st->corrsql[e->col], binds, e->nargs, 1, &r, NULL);
+		rc = run_corr(st, e, row, &r);
 		if (rc != 1 || r == NULL) { if (r) vx_result_free(r); out->type = VX_NULL; return; }
 		nr = vx_result_nrow(r);
 		for (i = 0; i < nr; i++) {
@@ -3172,12 +3250,8 @@ eval(const struct vx_stmt *st, const vx_expr_t *e,
 		/* EXISTS (correlated select): bind ? from the current outer row,
 		 * run the parameterized inner, result is 1 if it yields any row
 		 * else 0.  Never NULL (SQL EXISTS is always 0/1). */
-		vx_cell_t binds[VX_CORR_MAX];
 		vx_result_t *r = NULL;
-		int i, rc;
-		for (i = 0; i < e->nargs && i < VX_CORR_MAX; i++)
-			binds[i] = row[e->bindcol[i]];
-		rc = vx_run_p(st->db, st->corrsql[e->col], binds, e->nargs, 1, &r, NULL);
+		int rc = run_corr(st, e, row, &r);
 		if (rc != 1 || r == NULL) { if (r) vx_result_free(r); out->type = VX_NULL; return; }
 		out->type = VX_INT;
 		out->i = (vx_result_nrow(r) > 0) ? 1 : 0;
@@ -3434,7 +3508,7 @@ eval(const struct vx_stmt *st, const vx_expr_t *e,
 			/* instr(H, N): 1-based char position of the first N in H, else
 			 * 0.  NULL if either is NULL.  Byte substring search, converted
 			 * to a character index (SQLite counts characters). */
-			vx_cell_t nc; const uint8_t *hp, *np; uint32_t hn, nn; uint32_t k;
+			vx_cell_t nc; const uint8_t *hp, *np, *at; uint32_t hn, nn;
 			eval(st, e->args[0], row, arena, &a);
 			if (a.type == VX_NULL) { out->type = VX_NULL; return; }
 			eval(st, e->args[1], row, arena, &nc);
@@ -3444,20 +3518,16 @@ eval(const struct vx_stmt *st, const vx_expr_t *e,
 			if (hp == NULL || np == NULL) { out->type = VX_NULL; return; }
 			out->type = VX_INT;
 			if (nn == 0) { out->i = 1; return; }   /* SQLite: empty needle -> 1 */
-			for (k = 0; k + nn <= hn; k++) {
-				if (memcmp(hp + k, np, nn) == 0) {
-					out->i = utf8_len(hp, k) + 1;
-					return;
-				}
-			}
-			out->i = 0;
+			at = (const uint8_t *)memmem(hp, hn, np, nn);
+			out->i = at != NULL ? utf8_len(hp, (uint32_t)(at - hp)) + 1 : 0;
 			return;
 		}
 		case VXF_REPLACE: {
 			/* replace(S, F, R): every non-overlapping F in S -> R.  NULL if
 			 * any argument is NULL; an empty F returns S unchanged. */
 			vx_cell_t fc, rc; const uint8_t *sp, *fp, *rp;
-			uint32_t sn, fn, rn, i; uint8_t *buf; size_t cap, oi;
+			uint32_t sn, fn, rn; uint8_t *buf; size_t cap, oi;
+			const uint8_t *end, *at;
 			eval(st, e->args[0], row, arena, &a);
 			if (a.type == VX_NULL) { out->type = VX_NULL; return; }
 			eval(st, e->args[1], row, arena, &fc);
@@ -3480,15 +3550,16 @@ eval(const struct vx_stmt *st, const vx_expr_t *e,
 			cap = (size_t)sn * (rn > fn ? rn : 1) + rn + 1;
 			buf = (uint8_t *)arena_alloc(arena, cap);
 			if (buf == NULL) { out->type = VX_NULL; return; }
-			oi = 0;
-			for (i = 0; i < sn; ) {
-				if (i + fn <= sn && memcmp(sp + i, fp, fn) == 0) {
-					if (rn) memcpy(buf + oi, rp, rn);
-					oi += rn; i += fn;
-				} else {
-					buf[oi++] = sp[i++];
-				}
+			oi = 0; end = sp + sn;
+			while ((at = (const uint8_t *)memmem(sp, (size_t)(end - sp),
+			    fp, fn)) != NULL) {
+				memcpy(buf + oi, sp, (size_t)(at - sp));
+				oi += (size_t)(at - sp);
+				if (rn) memcpy(buf + oi, rp, rn);
+				oi += rn; sp = at + fn;
 			}
+			if (end > sp) memcpy(buf + oi, sp, (size_t)(end - sp));
+			oi += (size_t)(end - sp);
 			buf[oi] = '\0';
 			out->type = VX_TEXT; out->bytes = buf; out->nbytes = (uint32_t)oi;
 			return;
@@ -3500,7 +3571,8 @@ eval(const struct vx_stmt *st, const vx_expr_t *e,
 			 * characters but for the common single-byte trim set this is
 			 * identical. */
 			const uint8_t *sp, *cp = (const uint8_t *)" ";
-			uint32_t sn, cn = 1, lo, hi; uint8_t *buf;
+			uint32_t sn, cn = 1, lo, hi, j; uint8_t *buf;
+			unsigned char set[256] = { 0 };
 			eval(st, e->args[0], row, arena, &a);
 			if (a.type == VX_NULL) { out->type = VX_NULL; return; }
 			sp = cell_text(&a, arena, &sn);
@@ -3511,23 +3583,12 @@ eval(const struct vx_stmt *st, const vx_expr_t *e,
 				cp = cell_text(&cc, arena, &cn);
 				if (cp == NULL) { out->type = VX_NULL; return; }
 			}
+			for (j = 0; j < cn; j++) set[cp[j]] = 1;
 			lo = 0; hi = sn;
-			if (e->func != VXF_RTRIM) {
-				while (lo < hi) {
-					uint32_t j; int hit = 0;
-					for (j = 0; j < cn; j++) if (sp[lo] == cp[j]) { hit = 1; break; }
-					if (!hit) break;
-					lo++;
-				}
-			}
-			if (e->func != VXF_LTRIM) {
-				while (hi > lo) {
-					uint32_t j; int hit = 0;
-					for (j = 0; j < cn; j++) if (sp[hi - 1] == cp[j]) { hit = 1; break; }
-					if (!hit) break;
-					hi--;
-				}
-			}
+			if (e->func != VXF_RTRIM)
+				while (lo < hi && set[sp[lo]]) lo++;
+			if (e->func != VXF_LTRIM)
+				while (hi > lo && set[sp[hi - 1]]) hi--;
 			buf = (uint8_t *)arena_alloc(arena, (size_t)(hi - lo) + 1);
 			if (buf == NULL) { out->type = VX_NULL; return; }
 			if (hi > lo) memcpy(buf, sp + lo, hi - lo);
@@ -4529,6 +4590,14 @@ static int vx_prepare_select_body(struct xsql *db, sql_arena_t *ast,
     const sql_select_t *sel, const vx_cell_t *binds, int nbinds,
     vx_stmt_t **out, char **errmsg);
 
+/* The stack a statement may have used when it starts on a SELECT nested in
+ * it.  A subquery, a derived table and a view are each prepared, and run,
+ * inside the prepare of the statement that names them, and take about
+ * 20 KB a level.  The parser cannot bound that: a view may read a view,
+ * or itself.  What is left of the 512 KiB (main.c) is for the last
+ * SELECT let in, whose expressions may be SQL_MAX_EXPR_DEPTH deep. */
+#define VX_NEST_STACK (192u * 1024u)
+
 /* A prepare keeps all of its state in its own frames (the correlation
  * state is in struct namevec), so prepares run concurrently.  They ran
  * under one global recursive amutex while that state was file-scoped,
@@ -4541,6 +4610,12 @@ vx_prepare_select(struct xsql *db, sql_arena_t *ast, const sql_select_t *sel,
                   const vx_cell_t *binds, int nbinds,
                   vx_stmt_t **out, char **errmsg)
 {
+	if (xstore_stmt_too_deep(db, VX_NEST_STACK)) {
+		if (out) *out = NULL;
+		if (errmsg) *errmsg = NULL;
+		if (ast) sql_arena_destroy(ast);
+		return 0;
+	}
 	return vx_prepare_select_body(db, ast, sel, binds, nbinds, out, errmsg);
 }
 
@@ -6466,6 +6541,9 @@ vx_try_prepare_mat(struct xsql *db, sql_arena_t *ast, const sql_select_t *sel,
 	if (src_sel == NULL && src_sql != NULL) {
 		sql_stmt_t *root = NULL;
 		const char *perr = NULL;
+		/* Parsing a byte costs about what compiling a node does. */
+		if (xstore_stmt_too_big(db, strlen(src_sql), VX_MAX_NODES))
+			goto fallback;
 		if (sql_parse_ast(src_sql, strlen(src_sql), &vast, &root, &perr) != 0 ||
 		    root == NULL || root->next != NULL || root->kind != SQL_KIND_SELECT ||
 		    root->u.select == NULL)

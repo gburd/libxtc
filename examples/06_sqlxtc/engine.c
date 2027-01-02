@@ -1181,10 +1181,11 @@ sx_exec(sx_db *h, const char *sql, char **errmsg)
  * then builds a VDBE wrapper.  *tail_more is set when more SQL follows.
  * For CREATE TABLE / DROP TABLE the table name (and, for CREATE, the
  * comma-joined coldefs with the PK column first) are written to the
- * caller's buffers so the AST can be freed here.
+ * caller's buffers so the AST can be freed here.  *too_deep is set when
+ * the parser refused the statement for the depth of an expression.
  */
 static enum sx_native_kind
-sx_classify(const char *sql, int *tail_more,
+sx_classify(const char *sql, int *tail_more, int *too_deep,
             char *namebuf, size_t namecap, char *colbuf, size_t colcap)
 {
 	sql_arena_t *ast = NULL;
@@ -1193,9 +1194,11 @@ sx_classify(const char *sql, int *tail_more,
 	enum sx_native_kind k = SXN_NONE;
 
 	*tail_more = 0;
+	*too_deep = 0;
 	if (namebuf) namebuf[0] = '\0';
 	if (colbuf) colbuf[0] = '\0';
 	if (sql_parse_ast(sql, strlen(sql), &ast, &root, &perr) != 0) {
+		*too_deep = perr == sql_err_depth;
 		if (ast) sql_arena_destroy(ast);
 		return SXN_NONE;
 	}
@@ -1555,6 +1558,7 @@ sx_prepare(sx_db *h, const char *sql, int n_bytes, sx_stmt **out,
            const char **tail)
 {
 	struct sx_stmt *st;
+	int too_deep = 0;
 
 	*out = NULL;
 #ifdef SQLXTC_HAVE_LIME
@@ -1572,7 +1576,8 @@ sx_prepare(sx_db *h, const char *sql, int n_bytes, sx_stmt **out,
 		char nm[128], cols[1024];
 		enum sx_native_kind k = sx_classify_iso(sql, nm, sizeof nm, &session);
 		if (k == SXN_NONE)
-			k = sx_classify(sql, &more, nm, sizeof nm, cols, sizeof cols);
+			k = sx_classify(sql, &more, &too_deep, nm, sizeof nm,
+			    cols, sizeof cols);
 		else
 			cols[0] = session ? 's' : 't';    /* level scope */
 		if (k != SXN_NONE) {
@@ -1652,11 +1657,12 @@ sx_prepare(sx_db *h, const char *sql, int n_bytes, sx_stmt **out,
 	{
 		struct sx_native_db *nd = (struct sx_native_db *)h;
 		free(nd->errmsg);
-		nd->errmsg = strdup("unsupported SQL (native engine)");
+		nd->errmsg = strdup(too_deep ? sql_err_depth :
+		    "unsupported SQL (native engine)");
 		return SX_ERROR;
 	}
 #else
-	(void)h; (void)sql; (void)n_bytes; (void)tail; (void)st;
+	(void)h; (void)sql; (void)n_bytes; (void)tail; (void)st; (void)too_deep;
 	return SX_ERROR;
 #endif
 }
@@ -1701,6 +1707,11 @@ nat_select_run(struct sx_stmt *st)
 	 * or skipped it, so the result may be missing rows.  Never return
 	 * it (nat_set_run_error names the page). */
 	if (g_xbm != NULL && bm_cksum_failures(g_xbm, NULL) != ck0 &&
+	    st->vres != NULL) {
+		vx_result_free(st->vres);
+		st->vres = NULL;
+	}
+	if (xstore_stmt_refused((struct xsql *)st->db) != NULL &&
 	    st->vres != NULL) {
 		vx_result_free(st->vres);
 		st->vres = NULL;
@@ -1765,6 +1776,9 @@ nat_set_run_error(struct sx_stmt *st)
 		return nat_set_err(st->db, tab, SX_ERROR);
 	if (xstore_wal_failed())
 		return nat_set_err(st->db, SX_MSG_WAL_IO, SX_ERROR);
+	if (st->nkind != SXN_PRAGMA_TABLE_INFO &&       /* it reads no rows */
+	    (tab = xstore_stmt_refused((struct xsql *)st->db)) != NULL)
+		return nat_set_err(st->db, tab, SX_ERROR);
 	nd = (struct sx_native_db *)st->db;
 	free(nd->errmsg);
 	/* A first unresolved base table name -> "no such table: NAME". */
@@ -1929,7 +1943,8 @@ sx_step_body(sx_stmt *st)
 			/* A page failed its checksum: a read may have missed rows
 			 * (an UPDATE that found none would say "0 changed").  Undo
 			 * the statement and report the damage. */
-			if (g_xbm != NULL && bm_cksum_failures(g_xbm, NULL) != ck0) {
+			if ((g_xbm != NULL && bm_cksum_failures(g_xbm, NULL) != ck0) ||
+			    xstore_stmt_refused(st->db) != NULL) {
 				xstore_stmt_undo(st->db, mark);
 				free(verr);
 				return nat_set_run_error(st);
@@ -2405,6 +2420,7 @@ sx_vexec_try(sx_db *h, const char *sql, int n_workers, sx_vx_result **out)
 	rc = vx_run((struct xsql *)h, sql, n_workers, &r, &verr);
 	xstore_stmt_end((struct xsql *)h);
 	if (verr) free(verr);          /* the caller falls back; no message needed */
+	if (rc == 1 && xstore_stmt_refused((struct xsql *)h) != NULL) rc = -1;
 	if (rc == 1) { *out = (sx_vx_result *)r; return 1; }
 	if (r) vx_result_free(r);
 	return rc;                     /* 0 fallback / <0 error */
@@ -2425,6 +2441,7 @@ sx_vexec_try_p(sx_db *h, const char *sql, const void *binds, int nbinds,
 	              n_workers, &r, &verr);
 	xstore_stmt_end((struct xsql *)h);
 	if (verr) free(verr);
+	if (rc == 1 && xstore_stmt_refused((struct xsql *)h) != NULL) rc = -1;
 	if (rc == 1) { *out = (sx_vx_result *)r; return 1; }
 	if (r) vx_result_free(r);
 	return rc;

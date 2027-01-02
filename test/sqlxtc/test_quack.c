@@ -31,6 +31,29 @@ parse(const char *line, quack_msg_t *m)
 	return quack_parse(line, strlen(line), m);
 }
 
+/* Parses a ping whose ignored key holds n of {"a":[...]}, 2n levels of
+ * nesting, with an array around it all if extra. */
+static int
+nested(int n, int extra)
+{
+	size_t cap = 64 + 8 * (size_t)n, k;
+	char *b = malloc(cap);
+	quack_msg_t m;
+	int i, rc;
+
+	if (b == NULL)
+		return -1;
+	k = (size_t)snprintf(b, cap, "{\"ping\":1,\"x\":%s", extra ? "[" : "");
+	for (i = 0; i < n; i++, k += 6)
+		memcpy(b + k, "{\"a\":[", 6);
+	for (i = 0; i < n; i++, k += 2)
+		memcpy(b + k, "]}", 2);
+	(void)snprintf(b + k, cap - k, "%s}", extra ? "]" : "");
+	rc = parse(b, &m);
+	free(b);
+	return rc == 0 && m.kind == QUACK_MSG_PING ? 0 : -1;
+}
+
 /* REAL +-Inf goes out as an over-range JSON number (read back as +-inf,
  * which is what SQLite returns for e.g. 1e400); NaN stays null. */
 static int
@@ -123,6 +146,11 @@ main(void)
 	CHECK(parse("{\"opts\":{\"a\":[1,2,{\"b\":\"c\"}]},\"q\":\"X\"}",
 	            &m) == 0 && m.kind == QUACK_MSG_QUERY,
 	      "deep_unknown_skipped");
+
+	/* 15b: a skipped value may be nested 64 levels deep, and no deeper:
+	 * the parser recurses on it */
+	CHECK(nested(32, 0) == 0 && nested(32, 1) != 0, "skip_nested_64");
+	CHECK(nested(200000, 0) != 0, "skip_nested_400000");
 
 	/* 16: limit with negative */
 	CHECK(parse("{\"q\":\"X\",\"limit\":-7}", &m) == 0 &&

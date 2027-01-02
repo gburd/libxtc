@@ -510,6 +510,21 @@ void xstore_iscan_hint(xstore_iscan_t *s, int64_t nrows);
  * constraint failed: t.a, t.b"), "" if none (a rowid-key conflict). */
 const char *xstore_uniq_err(struct xsql *db);
 
+/* 1 if the current statement has used more than max bytes of stack since
+ * it began (xstore_stmt_begin, xstore_stmt_pin).  It must then fail, and
+ * the one that runs it asks xstore_stmt_refused: a subquery that is
+ * refused for this reads as NULL where it stands.  0 off a statement. */
+int  xstore_stmt_too_deep(struct xsql *db, size_t max);
+/* Counts n more expression nodes compiled for the connection's statement:
+ * 1 once it has more than max, and it must then fail in the same way.
+ * Yields now and then.  0 off a statement. */
+int  xstore_stmt_too_big(struct xsql *db, size_t n, size_t max);
+/* The count so far, and a count to go on from. */
+size_t xstore_stmt_nodes(struct xsql *db);
+void   xstore_stmt_nodes_set(struct xsql *db, size_t n);
+/* The message of the limit that the last statement ran into, or NULL. */
+const char *xstore_stmt_refused(struct xsql *db);
+
 /* Statement atomicity in a transaction: mark the write buffer before a
  * statement; undo back to the mark if the statement fails (the
  * transaction stays open, as in SQLite).  mark is -1 outside a txn. */

@@ -50,7 +50,8 @@ Exactly one of these JSON keys is recognised per line:
 * `quit`     Graceful shutdown; the server closes the socket without
              a reply.
 
-Unrecognised top-level keys produce `{"err":"unknown message"}\n`.
+Unrecognised top-level keys produce `{"err":"unknown message"}\n`.  A
+key the server ignores may hold any JSON value, nested at most 64 deep.
 
 ## Server to client
 
@@ -92,6 +93,18 @@ NULL            -> null
 * Max columns per row: 1024.
 * Max rows per response: bounded by `limit` if given, otherwise by the
   client's read rate (we backpressure the server's write buffer).
+* Max depth of an expression: 200.  Each operator counts one level, so a
+  chain of AND, OR, `+`, or `||` may have 199 of them; a BETWEEN and an IN
+  (SELECT) count 20 for what is in their operand.  A statement over it
+  fails with the error `expression nested too deeply`.  A long list of
+  values belongs in an IN list, which is one level however long it is.
+* Max nesting of SELECTs: 192 KiB of stack, which is about nine levels of
+  subqueries, derived tables, and views read through views.  A statement
+  over it fails with the error `statement nested too deeply`.
+* Max expression nodes one statement compiles, its subqueries and views
+  included: 2,000,000.  The operand of BETWEEN and of IN (SELECT) is
+  compiled twice, so each level of them in an operand doubles the count.
+  A statement over it fails with the error `statement too complex`.
 
 ## Errors
 

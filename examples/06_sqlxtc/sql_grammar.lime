@@ -116,7 +116,7 @@ static void span_tok(sql_expr_t *e, sql_token_t t) {
 
 static sql_expr_t *mk_expr(sql_parse_state_t *ps, sql_expr_op_t op) {
     sql_expr_t *e = AST(ps, sql_expr_t);
-    if (e) e->op = op;
+    if (e) { e->op = op; *ps->made_end = e; ps->made_end = &e->made_next; }
     return e;
 }
 
