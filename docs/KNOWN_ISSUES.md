@@ -1132,7 +1132,8 @@ in a struct), and 2.1 has no `/fault_recovery_unpoisons` test.
 
 ## OPEN: on a macOS ucontext build every fiber switch blocks every signal in every thread
 
-**Status:** open on 2.1, as on main and lts/2.9.
+**Status:** open on 2.1 and 2.9.  After v2026.12.31 a default macOS
+build of main uses fcontext on x86-64 too, and no longer has it.
 
 A build whose fibers run on the ucontext substrate switches them with
 `swapcontext`.  On macOS `swapcontext` puts the incoming context's
@@ -1148,7 +1149,7 @@ included.  No proc has to exit or fault, and the two fixes above do
 not help.
 
 The builds that have it: macOS on x86-64 by default, so every Intel
-Mac (libxtc has no fcontext for Mach-O on x86-64); macOS on arm64 when
+Mac (2.1 has no fcontext for Mach-O on x86-64); macOS on arm64 when
 configured `--with-coro=ucontext`; and the single-file amalgamation on
 macOS, which always uses ucontext.  A default build on Apple silicon
 has used fcontext since 1.23.1 and does not have it.
@@ -1165,7 +1166,7 @@ the same default on macOS.
 
 Nothing libxtc does after `swapcontext` can put the other threads'
 masks back.  The cure is to not switch fibers with it: an fcontext
-for Mach-O on x86-64, which libxtc does not have.  Until then an
+for Mach-O on x86-64, which this line does not have.  Until then an
 application on such a build cannot keep a signal open in any thread
 once a fiber has run, so a signal handler does not run.  Two ways of
 taking a signal do not need it open, and both received a
