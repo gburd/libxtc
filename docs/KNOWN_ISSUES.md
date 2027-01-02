@@ -105,7 +105,9 @@ That remains the better way to give up the loop where many short
 requests run beside a few that compute: in the rows with 195 and 48
 short requests above it gives 2,950 and 2,040 of them per second, before
 and after, and a message waits 0.02 and 0.00 ms.  `xtc_yield` is the
-better way beside file I/O.
+better way beside file operations that are submitted one at a time:
+twice as many on io_uring beside 10 ms runs.  Beside batches it is not;
+see the next entry.
 
 `test_aio` `/busy_runs` counts the runs that ten writes and ten sleeps
 take beside 10 ms runs, with and without a yield budget.  Before the fix
@@ -145,8 +147,11 @@ So it is better than it was in every row, and far from what single
 operations get.  On epoll there is no such limit (98 or more of each per
 second), because file operations complete on the blocking pool there.
 To avoid it, submit smaller batches on a loop where fibers compute, or
-keep the two on different loops.  Counting the fibers woken instead of
-the completions would cure it; that is for a later release.
+keep the two on different loops, or let the computing fiber wait on an
+fd that is always ready instead of calling `xtc_yield`: then batches,
+single reads, and echoes get 50 per second each, before and after the
+fix, with 1, 16, and 32 requests in a batch.  Counting the fibers woken
+instead of the completions would cure it; that is for a later release.
 
 ## OPEN: a pinned fiber that computes delays migratable fibers on its loop, and the reverse
 
