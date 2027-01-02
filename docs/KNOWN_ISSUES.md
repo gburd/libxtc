@@ -773,7 +773,8 @@ moment out instead.
 Three smaller losses went with it.  A close staged in the turn that
 stops the system never ran, and the descriptor stayed open; the stop now
 closes it.  The buffer of a recv that completed after the shard had
-looked for completions for the last time was not freed; it now is.  A
+looked for completions for the last time was not freed; it now is,
+unless more than 4096 receives are due on the shard at that moment.  A
 completion that found the ring of 4096 full was dropped, and its Isolate
 waited for good; it now waits for room.
 
