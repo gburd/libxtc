@@ -5,8 +5,8 @@
  * of this distribution.
  *
  * src/ptc/lock_lw.c
- *	Lightweight lock implementation, ported from
- *	postgres/lrlck/src/backend/storage/lmgr/lwlock.c.
+ *	Lightweight lock implementation, ported from PostgreSQL's
+ *	src/backend/storage/lmgr/lwlock.c (its notice is below).
  *
  *	Differences from PG:
  *	  - The wait queue is a pthread_cond rather than PG's proclist of
@@ -25,8 +25,32 @@
  *	    the running fiber's, or the thread's off a fiber.
  *	  - No tranches as a name registry; the `tranche` field is
  *	    user-tag only.
+ */
+
+/*
+ * Taken from that lwlock.c: the layout of the state word, the names of its
+ * flags and values (LW_FLAG_LOCKED is LW_FLAG_QUEUE_LOCKED here), and the
+ * sequence of an acquire (try, queue, try again, sleep).  Its notice:
  *
- *	Reference: PG's lwlock.c (S)"State management".
+ * Portions Copyright (c) 1996-2026, PostgreSQL Global Development Group
+ * Portions Copyright (c) 1994, Regents of the University of California
+ *
+ * Permission to use, copy, modify, and distribute this software and its
+ * documentation for any purpose, without fee, and without a written agreement
+ * is hereby granted, provided that the above copyright notice and this
+ * paragraph and the following two paragraphs appear in all copies.
+ *
+ * IN NO EVENT SHALL THE UNIVERSITY OF CALIFORNIA BE LIABLE TO ANY PARTY FOR
+ * DIRECT, INDIRECT, SPECIAL, INCIDENTAL, OR CONSEQUENTIAL DAMAGES, INCLUDING
+ * LOST PROFITS, ARISING OUT OF THE USE OF THIS SOFTWARE AND ITS
+ * DOCUMENTATION, EVEN IF THE UNIVERSITY OF CALIFORNIA HAS BEEN ADVISED OF THE
+ * POSSIBILITY OF SUCH DAMAGE.
+ *
+ * THE UNIVERSITY OF CALIFORNIA SPECIFICALLY DISCLAIMS ANY WARRANTIES,
+ * INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY
+ * AND FITNESS FOR A PARTICULAR PURPOSE.  THE SOFTWARE PROVIDED HEREUNDER IS
+ * ON AN "AS IS" BASIS, AND THE UNIVERSITY OF CALIFORNIA HAS NO OBLIGATIONS TO
+ * PROVIDE MAINTENANCE, SUPPORT, UPDATES, ENHANCEMENTS, OR MODIFICATIONS.
  */
 
 #include "xtc_int.h"

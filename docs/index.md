@@ -90,5 +90,7 @@ one is, the design decisions behind it, and the trade-offs it makes.
 
 - Git: <https://codeberg.org/gregburd/libxtc> (mirror:
   <https://github.com/gburd/libxtc>)
-- License: ISC. See
-  [LICENSE](https://codeberg.org/gregburd/libxtc/src/branch/main/LICENSE).
+- License: ISC, and the PostgreSQL License for two lock files. See
+  [LICENSE](https://codeberg.org/gregburd/libxtc/src/branch/main/LICENSE)
+  and
+  [debian/copyright](https://codeberg.org/gregburd/libxtc/src/branch/main/debian/copyright).

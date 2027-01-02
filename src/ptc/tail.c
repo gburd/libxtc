@@ -655,10 +655,9 @@ out:
  *
  * Deliberately NO background thread (a thread is only warranted
  * once a consumer needs unattended periodic spill).  The caller decides
- * when to spill -- at shutdown, on a signal, on a health-check trigger, or
- * periodically from its own timer.  A crash-surviving trace is the caller
- * spilling from a fault handler; xtc_tail_spill_dial9 only writes and never
- * allocates beyond the one snapshot the dump already takes.
+ * when to spill -- at shutdown, on a health-check trigger, or periodically
+ * from its own timer, which is also how a trace survives a crash.  Not
+ * from a signal handler: the snapshot allocates and takes the ring's lock.
  * ------------------------------------------------------------------ */
 
 

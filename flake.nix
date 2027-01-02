@@ -168,7 +168,7 @@
           meta = with pkgs.lib; {
             description = "High-performance async/concurrency runtime for C";
             homepage    = "https://codeberg.org/gregburd/libxtc";
-            license     = licenses.isc;
+            license     = [ licenses.isc licenses.postgresql ];
             platforms   = platforms.unix;
           };
         };

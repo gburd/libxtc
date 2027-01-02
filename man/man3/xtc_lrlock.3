@@ -58,7 +58,7 @@
 is a wait-free-read concurrency primitive that maintains two
 copies of the protected state and atomically swaps which copy is
 current on each writer publish.  Readers never block; writers
-serialise.  Ported from the PostgreSQL lrlck branch.
+serialise.
 .Pp
 Two copies of the user data live side by side.  An atomic
 .Vt read_idx
@@ -227,7 +227,10 @@ xtc_lrlock_write_end(cfg_lock);
 .Xr xtc_rcu 3 ,
 .Xr xtc 7
 .Sh HISTORY
-Ported from PostgreSQL's lrlck branch.  Appeared in xtc 0.1.
+Ported from a patch to PostgreSQL by the same author.
+Its notice is in
+.In xtc_lrlock.h .
+Appeared in xtc 0.1.
 .Sh SEE ALSO
 Pedro Ramalhete and Andreia Correia,
 .Sq Left-Right: A Concurrency Control Technique with Wait-Free

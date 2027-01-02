@@ -45,8 +45,7 @@
 .Nm xtc_lwlock
 is a lightweight lock with shared (reader) and exclusive (writer)
 modes.  Single atomic on the fast path; pthread_mutex / cond on
-the contended path.  Ported from PostgreSQL's
-.Pa src/backend/storage/lmgr/lwlock.c .
+the contended path.
 .Pp
 The optional lock-order (WITNESS) tracker is off by default.
 .Fn xtc_lwlock_track_enable
@@ -192,4 +191,9 @@ xtc_lwlock_destroy(&lk);
 .Xr xtc_sync 3 ,
 .Xr xtc 7
 .Sh HISTORY
-Ported from PostgreSQL's lrlck branch.  Appeared in xtc 0.1.
+Ported from PostgreSQL's
+.Pa src/backend/storage/lmgr/lwlock.c :
+the layout of the state word, its flags, and the sequence of an acquire.
+PostgreSQL's notice is in
+.In xtc_lwlock.h .
+Appeared in xtc 0.1.

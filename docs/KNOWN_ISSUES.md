@@ -6,6 +6,49 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.16): two lock files and two headers did not carry PostgreSQL's notice
+
+`src/ptc/lock_lw.c` and `src/ptc/lock_lr.c` said in their headers that
+they were ported from PostgreSQL code, and `AUTHORS` said that each such
+file carries the upstream notice.  Neither file did, and neither did
+`xtc_lwlock.h` or `xtc_lrlock.h`, which are installed.  All four now carry
+PostgreSQL's copyright lines and license text, and a sentence that says
+what was taken: the state word's layout, two of its three flag names, and
+the sequence of an acquire for the lwlock, and the algorithm for the
+left-right lock.
+
+`debian/copyright` lists the four files, and also what it left out: munit
+(MIT, in the tests), `install-sh`, `config.guess`, `config.sub`, and
+`configure`.
+
+## FIXED (2.1.16): on 32-bit Linux, file I/O past 2 GiB went to the wrong offset
+
+`configure` did not ask for large files, so on a 32-bit glibc host whose
+compiler does not ask by itself `off_t` was 32 bits in the library.
+Every offset is an `int64_t` in the API and was cast to `off_t` for the
+system call, which kept its low 32 bits.  A read or write at 4 GiB or
+more went to that offset modulo 4 GiB and reported the full count, so a
+write there damaged other data of the same file.  One between 2 and 4
+GiB became negative and was refused.  It concerned `xtc_aio_*`,
+`xtc_fs_pread`, `xtc_fs_pwrite`, `xtc_fs_ftruncate`, and
+`xtc_tls_sendfile`.  The single-file amalgamation did the same.  A
+64-bit host, musl, and a meson build (meson asks for large files itself)
+were not affected.
+
+Measured on a 32-bit ARM build run under qemu: with "AAAA" at offset
+4096, a write of "BBBB" at 4 GiB + 4096 succeeded, offset 4096 then read
+"BBBB", and the file was 4100 bytes long.
+
+`configure` now runs `AC_SYS_LARGEFILE`, the amalgamation's `xtc.c`
+defines `_FILE_OFFSET_BITS`, and the library does not compile where
+`off_t` is not 8 bytes.  No installed header uses `off_t`, so the ABI
+did not change, and a program built with either size links with the
+library.  `xtc_tls_sendfile` passes an `off_t` to OpenSSL, so a 32-bit
+OpenSSL must have been built with large files too, as Debian's is.
+`test_aio` `/far_offset` and `/far_offset_offload` write and read on
+both sides of 4 GiB; on the 32-bit build they fail without the change
+and pass with it.  On a 64-bit host they passed before.
+
 ## FIXED (2.1.16), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a
