@@ -279,8 +279,12 @@ So a callback can destroy a loop or an
 .Vt xtc_osproc_t
 that the parent made, before or after it creates its own, but it cannot
 use one, whose descriptors are closed.
+Do not destroy an inherited
+.Vt xtc_xproc_t :
+.Xr xtc_xproc_destroy 3
+ends the child process that it names, which is the parent's.
 Leave alone every other inherited handle that holds a descriptor
-.Pq an Xr xtc_fswatch 3 or an Xr xtc_bdev 3 , No say :
+.Pq an Vt xtc_fs_watch_t No or an Vt xtc_bdev_t , No say :
 closing it in the child closes what the child has under that number.
 A program whose callback uses one of its own descriptors must name it in
 .Va keep_fds .

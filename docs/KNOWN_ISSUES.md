@@ -614,9 +614,10 @@ ring's descriptor, before the callback runs.  It does so for
 own, and can destroy one that came with the fork, before or after that.
 It cannot run an inherited one, whose rings and descriptors it no longer
 has.  (Through 2026.12.31 a child that destroyed a loop on which the
-parent had file I/O in flight aborted.)  A program that calls `fork(2)` itself is not changed: its child shares the
-rings until it execs, so it must not use the parent's loops.  Memory
-that the program itself maps shared is still shared with a callback.
+parent had file I/O in flight aborted.)  A program that calls `fork(2)`
+itself is not changed: its child shares the rings until it execs, so it
+must not use the parent's loops.  Memory that the program itself maps
+shared is still shared with a callback.
 
 `test_osproc` `/fn_no_ring_share` counts the rings a child holds, for a
 running executor with preemption and while other threads create and
