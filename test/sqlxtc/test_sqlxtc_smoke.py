@@ -174,6 +174,42 @@ def main():
         src = "SELECT id, x FROM (%s)" % src
     check("no row from a refused subquery", wrong == 0)
 
+    # The operand of BETWEEN is compiled twice, so nine of them are 512
+    # copies, in each SELECT of a nest.  Two such SELECTs run; three are
+    # refused, by whatever way the statement reaches them.
+    def nest(levels, per):
+        e = "1"
+        for _ in range(levels):
+            e = "(SELECT " + e + " BETWEEN 0 AND 2" * per + ")"
+        return e
+    for levels, per in ((2, 9), (3, 6), (8, 2)):
+        cols, rows, n = c.query("SELECT " + nest(levels, per))
+        check("%d SELECTs of %d BETWEEN" % (levels, per), rows == [[1]])
+    c.query("CREATE VIEW d0 AS SELECT 1%s AS x" % (" BETWEEN 0 AND 2" * 9))
+    for i in range(1, 3):
+        c.query("CREATE VIEW d%d AS SELECT (SELECT x FROM d%d)%s AS x"
+                % (i, i - 1, " BETWEEN 0 AND 2" * 9))
+    for name, sql in (
+            ("3 SELECTs of 9 BETWEEN", "SELECT " + nest(3, 9)),
+            ("3 views of 9 BETWEEN", "SELECT x FROM d2"),
+            ("INSERT of 3 SELECTs", "INSERT INTO deep SELECT 9, " + nest(3, 9)),
+            ("UPDATE to 3 SELECTs", "UPDATE deep SET v = " + nest(3, 9))):
+        try:
+            c.query(sql)
+            check(name + " refused", False)
+        except RuntimeError as e:
+            check(name + " refused", "too complex" in str(e))
+    cols, rows, n = c.query("SELECT id, v FROM deep")
+    check("the refused writes stored nothing", rows == [[1, 1]])
+    # A correlated subquery is compiled again for each row: many rows are
+    # not a complex statement.
+    c.query("INSERT INTO deep VALUES "
+            + ",".join("(%d, 1)" % i for i in range(2, 3001)))
+    cols, rows, n = c.query(
+        "SELECT sum(y) FROM (SELECT (SELECT b.v%s FROM deep b "
+        "WHERE b.id = deep.id) AS y FROM deep)" % (" BETWEEN 0 AND 2" * 9))
+    check("correlated subquery over 3000 rows", rows == [[3000]])
+
     # A pattern of many wildcards needs no stack of its own, and one that
     # does not match gives up in the product of the two lengths.
     many = 200000

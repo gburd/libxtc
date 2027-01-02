@@ -1711,7 +1711,7 @@ nat_select_run(struct sx_stmt *st)
 		vx_result_free(st->vres);
 		st->vres = NULL;
 	}
-	if (xstore_stmt_was_too_deep((struct xsql *)st->db) &&
+	if (xstore_stmt_refused((struct xsql *)st->db) != NULL &&
 	    st->vres != NULL) {
 		vx_result_free(st->vres);
 		st->vres = NULL;
@@ -1777,8 +1777,8 @@ nat_set_run_error(struct sx_stmt *st)
 	if (xstore_wal_failed())
 		return nat_set_err(st->db, SX_MSG_WAL_IO, SX_ERROR);
 	if (st->nkind != SXN_PRAGMA_TABLE_INFO &&       /* it reads no rows */
-	    xstore_stmt_was_too_deep((struct xsql *)st->db))
-		return nat_set_err(st->db, "statement nested too deeply", SX_ERROR);
+	    (tab = xstore_stmt_refused((struct xsql *)st->db)) != NULL)
+		return nat_set_err(st->db, tab, SX_ERROR);
 	nd = (struct sx_native_db *)st->db;
 	free(nd->errmsg);
 	/* A first unresolved base table name -> "no such table: NAME". */
@@ -1944,7 +1944,7 @@ sx_step_body(sx_stmt *st)
 			 * (an UPDATE that found none would say "0 changed").  Undo
 			 * the statement and report the damage. */
 			if ((g_xbm != NULL && bm_cksum_failures(g_xbm, NULL) != ck0) ||
-			    xstore_stmt_was_too_deep(st->db)) {
+			    xstore_stmt_refused(st->db) != NULL) {
 				xstore_stmt_undo(st->db, mark);
 				free(verr);
 				return nat_set_run_error(st);
@@ -2420,7 +2420,7 @@ sx_vexec_try(sx_db *h, const char *sql, int n_workers, sx_vx_result **out)
 	rc = vx_run((struct xsql *)h, sql, n_workers, &r, &verr);
 	xstore_stmt_end((struct xsql *)h);
 	if (verr) free(verr);          /* the caller falls back; no message needed */
-	if (rc == 1 && xstore_stmt_was_too_deep((struct xsql *)h)) rc = -1;
+	if (rc == 1 && xstore_stmt_refused((struct xsql *)h) != NULL) rc = -1;
 	if (rc == 1) { *out = (sx_vx_result *)r; return 1; }
 	if (r) vx_result_free(r);
 	return rc;                     /* 0 fallback / <0 error */
@@ -2441,7 +2441,7 @@ sx_vexec_try_p(sx_db *h, const char *sql, const void *binds, int nbinds,
 	              n_workers, &r, &verr);
 	xstore_stmt_end((struct xsql *)h);
 	if (verr) free(verr);
-	if (rc == 1 && xstore_stmt_was_too_deep((struct xsql *)h)) rc = -1;
+	if (rc == 1 && xstore_stmt_refused((struct xsql *)h) != NULL) rc = -1;
 	if (rc == 1) { *out = (sx_vx_result *)r; return 1; }
 	if (r) vx_result_free(r);
 	return rc;

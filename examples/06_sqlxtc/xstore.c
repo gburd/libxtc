@@ -557,7 +557,8 @@ typedef struct xstore_ctx {
 	int              native_mode;       /* 1 == driver owns autocommit */
 	int              native_autocommit; /* 1 == autocommit (native_mode only) */
 	uintptr_t        stmt_sp;      /* stack address the statement began at */
-	int              stmt_deep;    /* it was refused a nested SELECT */
+	const char      *stmt_refused; /* why it must fail; NULL: it need not */
+	size_t           stmt_nodes;   /* expression nodes it has compiled */
 
 	/* (tableid,rowid) -> newest wbuf index (O(1) read-your-writes) and
 	 * (unique index, key tuple hash) -> wbuf index (own-write UNIQUE
@@ -5677,7 +5678,7 @@ xstore_write_txn(struct xsql *db, uint32_t tableid, int64_t rowid,
 	xs_enter_ctx(cx, db);   /* sync in_txn with SQLite's autocommit flag */
 	cx->uniq_err[0] = '\0';
 	cx->last_conflict = 0;
-	if (cx->stmt_deep)
+	if (cx->stmt_refused != NULL)
 		return -1;      /* the row may come from a refused subquery */
 	if (cx->in_txn) {
 		cx->touched = 1;
@@ -5752,7 +5753,7 @@ xstore_insert_txn(struct xsql *db, uint32_t tableid, int64_t rowid,
 		return rc;
 	}
 	cx->uniq_err[0] = '\0';
-	if (cx->stmt_deep)
+	if (cx->stmt_refused != NULL)
 		return -1;      /* as in xstore_write_txn */
 	rc = xs_put_pruned(cx, tableid, rowid, rec, reclen, 0, 1);
 	if (rc == SX_OK) {
@@ -5781,15 +5782,50 @@ xstore_stmt_too_deep(struct xsql *db, size_t max)
 	uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
 	if (cx == NULL || cx->stmt_sp <= sp || cx->stmt_sp - sp <= max)
 		return 0;
-	cx->stmt_deep = 1;
+	cx->stmt_refused = "statement nested too deeply";
 	return 1;
 }
 
-int
-xstore_stmt_was_too_deep(struct xsql *db)
+const char *
+xstore_stmt_refused(struct xsql *db)
 {
 	xstore_ctx_t *cx = xstore_ctx_of(db);
-	return cx != NULL && cx->stmt_deep;
+	return cx != NULL ? cx->stmt_refused : NULL;
+}
+
+/* Count compiled nodes (see xstore.h).  4096 take about half a
+ * millisecond. */
+int
+xstore_stmt_too_big(struct xsql *db, size_t n, size_t max)
+{
+	xstore_ctx_t *cx = xstore_ctx_of(db);
+	size_t was;
+	if (cx == NULL || cx->stmt_sp == 0)
+		return 0;
+	was = cx->stmt_nodes;
+	cx->stmt_nodes += n;
+	if (cx->stmt_nodes / 4096 != was / 4096)
+		xtc_yield();
+	if (cx->stmt_nodes <= max)
+		return 0;
+	if (cx->stmt_refused == NULL)
+		cx->stmt_refused = "statement too complex";
+	return 1;
+}
+
+size_t
+xstore_stmt_nodes(struct xsql *db)
+{
+	xstore_ctx_t *cx = xstore_ctx_of(db);
+	return cx != NULL ? cx->stmt_nodes : 0;
+}
+
+void
+xstore_stmt_nodes_set(struct xsql *db, size_t n)
+{
+	xstore_ctx_t *cx = xstore_ctx_of(db);
+	if (cx != NULL)
+		cx->stmt_nodes = n;
 }
 
 /* Statement atomicity inside a transaction: a failed statement undoes
@@ -5903,7 +5939,8 @@ xs_stmt_pin(xstore_ctx_t *cx, struct xsql *db)
 	xs_enter_ctx(cx, db);
 	cx->stmt_puts = 0;
 	cx->stmt_sp = (uintptr_t)__builtin_frame_address(0);
-	cx->stmt_deep = 0;
+	cx->stmt_refused = NULL;
+	cx->stmt_nodes = 0;
 	if (!cx->in_txn &&
 	    atomic_load_explicit(&cx->read_snap, memory_order_relaxed) == 0)
 		return snap_pin_visible(&cx->snap_slot, &cx->snap_ovf);

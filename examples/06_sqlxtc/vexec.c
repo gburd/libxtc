@@ -2074,6 +2074,7 @@ compile_scalar_subquery(struct vx_compiler *c, const sql_expr_t *e)
  * literal list. */
 #define VX_IN_SELECT_MAX 4096
 
+static int too_big(struct vx_compiler *c, size_t n);           /* fwd */
 static int cmp_vals(const vx_cell_t *a, const vx_cell_t *b);   /* fwd */
 static int sort_cmp(const vx_cell_t *a, const vx_cell_t *b);   /* fwd */
 
@@ -2152,6 +2153,7 @@ compile_in_select(struct vx_compiler *c, const sql_expr_t *e)
 	if (n->args == NULL) { vx_result_free(r); c->fail = 1; return NULL; }
 
 	nrow = vx_result_nrow(r);
+	if (too_big(c, (size_t)nrow)) { vx_result_free(r); c->fail = 1; return NULL; }
 	for (ri = 0; ri < nrow; ri++) {
 		vx_expr_t *v;
 		if (cnt >= VX_IN_SELECT_MAX) { vx_result_free(r); c->fail = 1; return NULL; }
@@ -2246,10 +2248,36 @@ cmp_affinity_gate(struct vx_compiler *c, vx_expr_t *a, vx_expr_t *b)
 static vx_expr_t *agg_resolve(struct vx_compiler *c, const sql_expr_t *e,
                               int *handled);
 
+/* The expression nodes one statement may compile, counting those of its
+ * subqueries and views each time they are compiled.  A node takes at least
+ * a byte of the text, so a line of 1 MiB has about a million at most if each
+ * is compiled once.  The operand of BETWEEN and IN (SELECT) is compiled
+ * twice, so the count doubles at each level of them, and a subquery in the
+ * operand starts a new expression, whose depth the parser counts from 1. */
+#define VX_MAX_NODES 2000000
+
+/* A subquery's syntax tree is walked (and its text copied) each time it is
+ * compiled, before any node of it is.  Walking this many bytes of it costs
+ * no more than compiling one node. */
+#define VX_NODE_SRC 16
+
+/* Count n nodes against the statement, and let the loop's other fibers run
+ * now and then.  1 if the statement must stop here. */
+static int
+too_big(struct vx_compiler *c, size_t n)
+{
+	if (c->st == NULL || c->st->db == NULL) return 0;
+	return xstore_stmt_too_big(c->st->db, n, VX_MAX_NODES);
+}
+
 static vx_expr_t *
 compile_expr(struct vx_compiler *c, const sql_expr_t *e)
 {
-	if (c->fail || e == NULL) { c->fail = 1; return NULL; }
+	if (c->fail || e == NULL || too_big(c, 1 +
+	    (e->sel != NULL ? e->srclen / VX_NODE_SRC : 0))) {
+		c->fail = 1;
+		return NULL;
+	}
 
 	if (c->ag != NULL && c->ag->grouping) {
 		int handled;
@@ -2934,6 +2962,23 @@ utf8_len(const uint8_t *p, uint32_t nbytes)
 	return nc;
 }
 
+/* Run correlated subquery e for one row.  It is compiled again each time,
+ * which does not count against the statement: a big table has many rows,
+ * and the trial run (build_corr_stmt) has counted it once. */
+static int
+run_corr(const struct vx_stmt *st, const vx_expr_t *e, const vx_cell_t *row,
+         vx_result_t **r)
+{
+	vx_cell_t binds[VX_CORR_MAX];
+	size_t nodes = xstore_stmt_nodes(st->db);
+	int i, rc;
+	for (i = 0; i < e->nargs && i < VX_CORR_MAX; i++)
+		binds[i] = row[e->bindcol[i]];
+	rc = vx_run_p(st->db, st->corrsql[e->col], binds, e->nargs, 1, r, NULL);
+	xstore_stmt_nodes_set(st->db, nodes);
+	return rc;
+}
+
 static void
 eval(const struct vx_stmt *st, const vx_expr_t *e,
      const vx_cell_t *row, struct vx_arena_blk **arena, vx_cell_t *out)
@@ -3133,12 +3178,8 @@ eval(const struct vx_stmt *st, const vx_expr_t *e,
 		/* Re-run the parameterized correlated subquery through vexec: bind
 		 * each ? from the current outer row, run, take the scalar (first
 		 * column of the first row, or NULL if no row). */
-		vx_cell_t binds[VX_CORR_MAX];
 		vx_result_t *r = NULL;
-		int i, rc;
-		for (i = 0; i < e->nargs && i < VX_CORR_MAX; i++)
-			binds[i] = row[e->bindcol[i]];
-		rc = vx_run_p(st->db, st->corrsql[e->col], binds, e->nargs, 1, &r, NULL);
+		int rc = run_corr(st, e, row, &r);
 		if (rc != 1 || r == NULL) { if (r) vx_result_free(r); out->type = VX_NULL; return; }
 		if (vx_result_nrow(r) == 0) { out->type = VX_NULL; vx_result_free(r); return; }
 		switch (vx_result_type(r, 0, 0)) {
@@ -3166,14 +3207,11 @@ eval(const struct vx_stmt *st, const vx_expr_t *e,
 		 * for membership over every result row with SQL 3-valued logic: a
 		 * NULL operand -> NULL; a match -> 1; no match but a NULL element
 		 * seen -> NULL; else 0.  NOT IN (lit.i) negates, keeping NULL. */
-		vx_cell_t binds[VX_CORR_MAX];
 		vx_result_t *r = NULL;
 		vx_cell_t a; int i, nr, res = 0, saw_null = 0, rc;
 		eval(st, e->a, row, arena, &a);
 		if (a.type == VX_NULL) { out->type = VX_NULL; return; }
-		for (i = 0; i < e->nargs && i < VX_CORR_MAX; i++)
-			binds[i] = row[e->bindcol[i]];
-		rc = vx_run_p(st->db, st->corrsql[e->col], binds, e->nargs, 1, &r, NULL);
+		rc = run_corr(st, e, row, &r);
 		if (rc != 1 || r == NULL) { if (r) vx_result_free(r); out->type = VX_NULL; return; }
 		nr = vx_result_nrow(r);
 		for (i = 0; i < nr; i++) {
@@ -3212,12 +3250,8 @@ eval(const struct vx_stmt *st, const vx_expr_t *e,
 		/* EXISTS (correlated select): bind ? from the current outer row,
 		 * run the parameterized inner, result is 1 if it yields any row
 		 * else 0.  Never NULL (SQL EXISTS is always 0/1). */
-		vx_cell_t binds[VX_CORR_MAX];
 		vx_result_t *r = NULL;
-		int i, rc;
-		for (i = 0; i < e->nargs && i < VX_CORR_MAX; i++)
-			binds[i] = row[e->bindcol[i]];
-		rc = vx_run_p(st->db, st->corrsql[e->col], binds, e->nargs, 1, &r, NULL);
+		int rc = run_corr(st, e, row, &r);
 		if (rc != 1 || r == NULL) { if (r) vx_result_free(r); out->type = VX_NULL; return; }
 		out->type = VX_INT;
 		out->i = (vx_result_nrow(r) > 0) ? 1 : 0;
@@ -6507,6 +6541,9 @@ vx_try_prepare_mat(struct xsql *db, sql_arena_t *ast, const sql_select_t *sel,
 	if (src_sel == NULL && src_sql != NULL) {
 		sql_stmt_t *root = NULL;
 		const char *perr = NULL;
+		/* Parsing a byte costs about what compiling a node does. */
+		if (xstore_stmt_too_big(db, strlen(src_sql), VX_MAX_NODES))
+			goto fallback;
 		if (sql_parse_ast(src_sql, strlen(src_sql), &vast, &root, &perr) != 0 ||
 		    root == NULL || root->next != NULL || root->kind != SQL_KIND_SELECT ||
 		    root->u.select == NULL)
