@@ -975,7 +975,9 @@ test_lrlock_writer_migrates(const MunitParameter p[], void *d)
 #if !defined(_WIN32)
 	(void)alarm(60);
 #endif
-	wy_published = wy_moved = wy_bad = 0;
+	wy_published = 0;
+	wy_moved = 0;
+	wy_bad = 0;
 	munit_assert_int(xtc_lrlock_create(sizeof(struct dict),
 	    apply_set, sync_dict, "wy", &wy_lr), ==, XTC_OK);
 	munit_assert_int(xtc_exec_init(&wy_ex, 4), ==, XTC_OK);
