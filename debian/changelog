@@ -1,3 +1,156 @@
+libxtc (2.1.16-1) unstable; urgency=medium
+
+  * PATCH release on the 2.1 LTS line: security fixes and fixes.
+    ABI-compatible with 2.0.0 and 2.1.0 to 2.1.15 (abidiff against
+    2.1.15: no change; the same exported symbols; SONAME libxtc.so.2).
+    Some fixes change what a program sees: read the last part of this
+    entry before upgrading.  docs/KNOWN_ISSUES.md has the details.
+
+    Security fixes:
+  * TLS versions: min_version was no minimum on GnuTLS, which accepted
+    TLS 1.0 and 1.1 with every setting, nor on wolfSSL with a
+    min_version of 0; wolfSSL also ignored max_version.  Both keep the
+    window now.  A GnuTLS older than 3.6.3 cannot, and keeps the
+    defect.
+  * TLS on wolfSSL: with the default options a TLS 1.2 session made on
+    one server context resumed on any other in the process, so a
+    client with no certificate was accepted by a context that requires
+    one.  A server context no longer resumes sessions.
+  * TLS handshakes started by xtc_tls_read or xtc_tls_write: wolfSSL
+    did not check the server's name, and an mbedTLS server with
+    XTC_TLS_VERIFY_REQUEST accepted a certificate that does not
+    verify.
+  * TLS: crl_file and crl_dir were ignored on every backend but
+    OpenSSL, so a revoked peer was accepted.  They are refused there.
+  * TLS on OpenSSL: a context that an SNI callback chose did not keep
+    its own version limits, and a context from NULL options left
+    renegotiation on.
+  * xtc_tnt: after xtc_tnt_submit_close an operation still in flight
+    went on to the next connection that got the same descriptor, so a
+    client could receive the rest of another's reply, and an Isolate
+    that ended with a send in flight sent the next Isolate's memory.
+    Operations now end before the descriptor or the slot is reused.
+  * xtc_osproc_call: after a call timed out, the next call returned
+    the reply to the one before it.
+  * A forked callback (opts.fn, xtc_osproc_isolated_spawn, xtc_xspawn)
+    shared the parent's io_uring rings and could crash the parent.  It
+    no longer does.  It still inherits the parent's descriptors unless
+    XTC_OSPROC_CLOSE_FDS=1 is set in the parent's environment (new):
+    set it if the callback runs code you do not trust.  A SIGTERM for
+    such a child no longer drains an app of the parent armed with
+    xtc_app_drain_on_signal.
+  * Documentation: the echo server of the getting-started page could
+    be ended by a client that left before its answer, and a loop on
+    the TLS page and in xtc_tls(3) called abort() on a failed
+    handshake.  Compare yours if you started from them.
+  * sqlxtc example: one statement or one request could end the server
+    or hold its loop (deep nesting, LIKE patterns), and an INSERT of
+    32,000 rows took it to 4.2 GiB (148 MiB now).
+
+    Fixes:
+  * xtc_svr, xtc_fsm, and supervisors told their own messages by the
+    bytes: a plain xtc_send of "Cancel order 42" reached no callback,
+    and a message built like a reply answered a call.  They now go by
+    the envelope.
+  * xtc_monitor and xtc_link report every death they accept.  An exit
+    that ran at the same time as the call could be lost, and a
+    registry name could outlive its process.
+  * A fault raised while the thread held one of libxtc's own locks (in
+    a registry visitor, an allocator hook, or xtc_malloc) was
+    contained, and the lock stayed held: the next user hung.
+  * xtc_lrlock: a second writer on a loop could block the loop for
+    good, and a writer that was killed left the lock held.  A lock
+    without a sync_fn copied nothing in xtc_lrlock_publish_full_sync
+    and at its first publish, so an update was lost or applied twice.
+  * Lock manager: it missed deadlocks that close through a queue,
+    could abort a locker in no deadlock, and overflowed a fiber's
+    stack with about 1,000 chained waiters.  Releasing the locks of a
+    locker that waits elsewhere could leave an exclusive lock with two
+    holders.  xtc_lock_upgrade could return XTC_OK without the new
+    mode when two processes share a locker.  A failed create leaked.
+  * Slab: a thread that outlived a cache could be handed its memory by
+    the next one (a crash, reached through lock managers alone); a
+    reap of every cache could race a destroy; an exiting thread's free
+    slots were stranded; a destructor could run twice at destroy; a
+    forked child could hang at its first cache or loop.
+  * xtc_tnt: a stop made while xtc_tnt_start was starting was lost,
+    and a call from another thread could use the system after
+    xtc_tnt_start freed it.  A timer armed at the stop leaked.
+  * 32-bit Linux: file I/O at 4 GiB and beyond went to the offset
+    modulo 4 GiB and reported success.
+  * macOS: a process's exit or a contained fault blocked every signal
+    in every thread.  Fixed where fibers run on fcontext, the default
+    on Apple silicon.  An Intel Mac still has it.
+  * Crash dump: a crash under the allocator's lock hung before a frame
+    was written.  xtc_crash_handler_install now takes the process's
+    first backtrace.
+  * xtc_app_shutdown called from a process that is killed meanwhile
+    left the app running for good.  xtc_app_destroy waited 5 seconds
+    for a supervisor that could not exit, and leaked it.
+  * A supervised child whose restart failed for want of memory was
+    gone.  It is tried again.
+  * A process that outlives many links no longer keeps an entry for
+    each.
+  * TLS: an encrypted key with no passphrase_cb stopped a server at a
+    prompt.
+  * lwlock and lrlock carry PostgreSQL's notice, and the packages name
+    both licenses.
+  * Open, now documented: beside a fiber that computes and yields, I/O
+    and timers of its loop wait for 64 of its runs.  The entry in
+    docs/KNOWN_ISSUES.md has a function that avoids it.
+  * Open, now documented: a large local array on a fiber can reach past
+    the stack's guard page into another fiber's stack.  Build the code
+    that runs on fibers with -fstack-clash-protection.
+
+    What changes for a program:
+  * A fault under one of libxtc's locks, or between
+    xtc_lrlock_write_begin and xtc_lrlock_write_end, ends the process
+    instead of the one fiber.  xtc_proc(3) lists the callbacks.  A kill
+    in an lrlock write takes effect at xtc_lrlock_write_end.
+  * xtc_tls_ctx_create returns XTC_E_NOSYS for crl_file or crl_dir on a
+    backend other than OpenSSL, and XTC_E_INVAL for a min_version above
+    the max_version.  A peer that speaks only TLS 1.0 or 1.1 is refused
+    on GnuTLS and wolfSSL.  xtc_tls_set_hostname returns XTC_E_INVAL
+    once the handshake has started.
+  * xtc_crash_handler_install can open a file (glibc loads libgcc_s):
+    call it before the process enters a sandbox that kills on open(2).
+  * After an xtc_osproc_call that failed once it had begun to send, by
+    a timeout above all, every later call on that handle returns
+    XTC_E_INVAL: spawn a new worker.  The timeout now bounds the send
+    as well.
+  * The bytes of a received xtc_svr_call or xtc_svr_cast, passed on
+    with xtc_send, arrive in handle_info, and the call times out.  A
+    router has to be a server that makes the call itself.
+    So does a message that a program built by hand to look like one.
+    A server without a handle_cast gets a cast in handle_info as the
+    caller's bytes alone, without the library's 16 bytes before them.
+  * xtc_lock_get can return XTC_E_DEADLK where it hung before.  A
+    custom victim picker is shown every locker on the cycle, not 64 at
+    most, and must not park.
+  * xtc_lock_release_all and xtc_lockmgr_failchk for a locker that
+    waits in xtc_lock_get elsewhere end that wait with XTC_E_DEADLK,
+    also when the lock had just been granted to it.
+  * xtc_monitor on a process that runs its at-exit callbacks reports
+    the death after them, with the real exit code, and no longer at
+    once with XTC_DOWN_NOPROC.
+  * A supervisor can give up under lasting memory pressure, where it
+    went on without the child.
+  * xtc_tnt: a stop made while no system runs is kept, so the next
+    xtc_tnt_start returns XTC_OK at once, having started nothing.
+    Operations in flight at a close complete with -ECANCELED, and
+    xtc_tnt_spawn can report a full arena until those of an Isolate
+    that ended are over.
+  * A child that waits for the process calling xtc_app_shutdown to
+    leave is stopped at drain_ns.
+  * macOS: a recovery frame needs 4 KiB of stack below it, and an
+    application's fault handler that calls the guard's must return
+    after it.
+  * sqlxtc example: it refuses an expression more than 200 levels deep
+    and SELECTs nested more than about nine deep; its PROTOCOL.md
+    lists the limits.
+
+ -- Greg Burd <greg@burd.me>  Sat, 02 Jan 2027 08:00:00 -0500
+
 libxtc (2.1.15-1) unstable; urgency=medium
 
   * PATCH release on the 2.1 LTS line: two fixes.  ABI-compatible with

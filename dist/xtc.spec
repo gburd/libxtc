@@ -12,7 +12,7 @@
 %global sover 2
 
 Name:           libxtc
-Version:        2.1.15
+Version:        2.1.16
 Release:        1%{?dist}
 Summary:        High-performance async/concurrency runtime for C
 
@@ -84,6 +84,19 @@ make check
 %{_mandir}/man7/*.7*
 
 %changelog
+* Sat Jan 02 2027 Greg Burd <greg@burd.me> - 2.1.16-1
+  Security fixes and fixes; ABI unchanged from 2.1.15.  Security: TLS
+  version limits on GnuTLS and wolfSSL, wolfSSL sessions that resumed
+  on another server context, CRL options ignored off OpenSSL, an
+  xtc_tnt reply that went on to the next connection, a late reply taken
+  for the next xtc_osproc_call's, and a forked callback that shared the
+  parent's io_uring rings.  Fixed: deaths that xtc_monitor and xtc_link
+  lost, messages told by their bytes, the lock manager's deadlock
+  search, slab lifetimes, xtc_lrlock writers, xtc_tnt stops, and file
+  I/O past 4 GiB on 32-bit Linux.  Some change what a program sees: the
+  Debian changelog lists them.  Open: beside a fiber that computes and
+  yields, I/O and timers wait for 64 of its runs (docs/KNOWN_ISSUES.md).
+
 * Mon Dec 14 2026 Greg Burd <greg@burd.me> - 2.1.15-1
   Two fixes.  Windows: a timed off-loop wait could return its timeout
   code before the timeout had passed.  sqlxtc example: the page
