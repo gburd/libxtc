@@ -61,7 +61,8 @@ struct xtc_task {
 	int          sched_class;
 	/* Monotonic time (ns) this run quantum was dispatched, recorded
 	 * by the scheduler when loop->yield_budget_ns > 0.  xtc_yield_check
-	 * compares against it; 0 means not yet recorded this quantum. */
+	 * compares against it; 0 means not yet recorded this quantum.
+	 * Between two runs it can be YIELDED_LONG (loop.c). */
 	int64_t      run_start_ns;
 	/* Pinned tasks run only on their home loop -- they go on the
 	 * owner-only FIFO, never the stealable deque.  Used for explicit
@@ -480,7 +481,8 @@ struct xtc_loop {
 	 * run queue never empties (busy-yielding fibers, e.g. a buffer
 	 * manager spinning on eviction), the loop would otherwise never
 	 * poll I/O and parked completions would starve.  Every
-	 * IO_FAIRNESS_QUANTUM runs the step does a non-blocking poll. */
+	 * IO_FAIRNESS_QUANTUM runs the step does a non-blocking poll, and
+	 * sooner after a long run that yields: struct __loop_poll. */
 	unsigned int     runs_since_poll;
 
 	/* --- sched (fix155): owner-written, kept off the producer-written
@@ -751,9 +753,39 @@ void __xtc_io_uring_preempt_disarm(xtc_io_t *io);
 void __xtc_io_owner_leave(xtc_io_t *io);
 /* Reap the io's in-flight file AIO before its memory goes (io_int.h). */
 void __xtc_io_aio_drain(xtc_io_t *io);
+/*
+ * What the poll after a long run that yields needs (loop.c __poll_long),
+ * beside the loop and not in it: xtc_loop_create allocates the loop as the
+ * first member of a struct __loop_alloc.  This is a release line, and
+ * struct xtc_loop does not change on it.
+ *
+ * Such a poll takes no events before as many runs as the last poll returned
+ * events (got).  To know long runs the clock is looked at after left more
+ * yields; ns is what it said the last time, and watch how many runs are
+ * still timed from their start because yields came slowly or a long run was
+ * seen.
+ */
+struct __loop_poll {
+	unsigned int got;
+	int          left;
+	int          watch;
+	int64_t      ns;
+};
+struct __loop_alloc {
+	struct xtc_loop    loop;
+	struct __loop_poll poll;
+};
+
+static inline struct __loop_poll *
+__loop_poll(xtc_loop_t *loop)
+{
+	return &((struct __loop_alloc *)(void *)loop)->poll;
+}
+
 /* io_uring only (submission is deferred to the poll): submit the io's
  * queued SQEs now.  Owner thread only; a no-op otherwise.  The loop calls
- * it after a yield and every few runs (io_uring.c __submit_wait). */
+ * it after a yield, every few runs, and before a run that may be long
+ * (io_uring.c __submit_wait). */
 void __xtc_io_flush(xtc_io_t *io);
 
 /* Implemented in proc.c.  Called from loop_fini to release the

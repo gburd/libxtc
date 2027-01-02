@@ -2068,9 +2068,10 @@ __del_fd(xtc_io_t *io, int fd)
 /*
  * Submit everything queued, now, without waiting (see __submit_wait).
  * The loop calls it after a fiber yields (a yielder stays runnable, so
- * the run queue does not drain and the loop's poll does not come) and
- * every IO_SUBMIT_QUANTUM runs, so neither queued AIO nor a parked
- * fiber's POLL_ADD waits for the 64-run fairness poll on a busy loop.
+ * the run queue does not drain and the loop's poll does not come), every
+ * IO_SUBMIT_QUANTUM runs, and before a fiber that may make a long run, so
+ * neither queued AIO nor a parked fiber's POLL_ADD waits for the fairness
+ * poll on a busy loop.
  * Only the owner submits.
  */
 void

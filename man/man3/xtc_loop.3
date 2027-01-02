@@ -108,6 +108,37 @@ starving the other migratable tasks on its loop.
 The task is waiting on a wakeup; do not run it again until either
 its waker fires or the timer / fd it parked on becomes ready.
 .El
+.Pp
+The loop polls for I/O and fires due timers when its run queue is empty.
+While tasks keep it busy it does so after 64 runs, and at once after a
+run of 1 ms or more that ends in a yield.
+It then fires due timers, takes in the wakes of other threads, and takes
+ready fds and completions; but it takes no more of those before it has
+made as many runs as the last poll returned events.
+It never interrupts a run, so a completed file operation, a ready fd, or
+a due timer waits for the run that is in progress, and then for the
+tasks already queued ahead of the one it wakes.
+A task that yields after such a long run is itself queued behind what the
+poll woke, if both are pinned or both are migratable: the loop takes
+pinned and migratable tasks in turn, so of many tasks of the other kind
+one runs after each of its runs.
+So beside one fiber that computes for 10 ms between yields, a file
+operation takes one such run and a 1 ms sleep up to 10 ms; beside four
+such fibers a file operation takes four runs.
+A process that makes many small file operations in a row pays that for
+each: fewer and larger ones are faster there.
+On io_uring a batch of N requests
+.Pq Xr xtc_aio 3
+counts as N events although it wakes one task, so beside a task that
+computes, other ready fds and completions can wait for up to N of its
+runs.
+.Pp
+While yields come fast the time is looked at after every eighth, so when
+runs turn from short to long the first such poll can come 9 runs late.
+With a yield budget
+.Pq Fn xtc_loop_set_yield_budget , Xr xtc_async 3
+it comes at most one run late.
+A task that computes and then parks does not make the loop poll.
 .Sh LIFECYCLE
 .Fn xtc_loop_create
 allocates a fresh loop with no spawned tasks.  Each loop owns a
@@ -519,3 +550,5 @@ appeared in libxtc 2.5.
 In 2.7 io_uring started sending large cached reads to io-wq when its
 ring is busy
 .Pq Xr xtc_aio 3 .
+Through 2.9.1 a busy loop polled every 64 runs, however long those
+took, and what the poll woke ran after the task whose run had just ended.
