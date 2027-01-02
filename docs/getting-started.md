@@ -103,9 +103,15 @@ main(void)
 Compile:
 
 ```sh
-cc hello.c -lxtc -lpthread -o hello
+cc hello.c $(pkg-config --cflags --libs --static xtc) -o hello
 ./hello
 ```
+
+`pkg-config --static` adds what libxtc.a was built against (liburing,
+the TLS library); a bare `-lxtc -lpthread` does not link with the
+libxtc.a of an io_uring build.  The examples below compile the same way.
+Set `PKG_CONFIG_PATH=/usr/local/lib/pkgconfig` if pkg-config does not
+find xtc.
 
 Output: `hello from a task`.
 
@@ -171,7 +177,7 @@ main(void)
 Compile and run:
 
 ```sh
-cc pingpong.c -lxtc -lpthread -o pingpong
+cc pingpong.c $(pkg-config --cflags --libs --static xtc) -o pingpong
 ./pingpong
 ```
 
@@ -268,19 +274,42 @@ many concurrent connections with predictable latency.  Save as
 `echo_server.c`:
 
 ```c
+#include <errno.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <unistd.h>
 #include <xtc.h>
-#include <xtc_loop.h>
-#include <xtc_proc.h>
-#include <xtc_net.h>
 #include <xtc_io.h>
+#include <xtc_loop.h>
+#include <xtc_net.h>
+#include <xtc_proc.h>
 
 struct conn_args {
     int fd;
 };
+
+/* Write all n bytes.  The socket is non-blocking, so a client that reads
+ * slowly leaves a short write: park until there is room again, 30 s at
+ * most.  Returns 0, or -1 when the client is gone. */
+static int
+write_all(int fd, const char *p, size_t n)
+{
+    while (n > 0) {
+        uint32_t revents;
+        ssize_t w = write(fd, p, n);
+        if (w > 0) {
+            p += w;
+            n -= (size_t)w;
+        } else if (errno != EAGAIN ||
+                   xtc_proc_wait_fd(fd, XTC_IO_WRITABLE,
+                                    30LL * 1000 * 1000 * 1000, &revents)
+                       != XTC_OK) {
+            return -1;
+        }
+    }
+    return 0;
+}
 
 static void
 conn_proc(void *arg)
@@ -300,62 +329,90 @@ conn_proc(void *arg)
 
         n = read(a->fd, buf, sizeof buf);
         if (n <= 0) break;
-        if (write(a->fd, buf, (size_t)n) != n) break;
+        if (write_all(a->fd, buf, (size_t)n) != 0) break;
     }
-    close(a->fd);
+    xtc_net_close(a->fd);   /* refunds what xtc_net_accept charged */
     free(a);
 }
+
+static xtc_loop_t *loop;
+static int listen_fd;
 
 static void
 listener(void *arg)
 {
-    int listen_fd = *(int *)arg;
+    (void)arg;
     for (;;) {
         uint32_t revents;
-        int conn_fd;
+        int conn_fd, rc;
         struct conn_args *a;
         xtc_pid_t pid;
 
         if (xtc_proc_wait_fd(listen_fd, XTC_IO_READABLE, -1, &revents)
             != XTC_OK)
             break;
-        conn_fd = accept(listen_fd, NULL, NULL);
-        if (conn_fd < 0) continue;
-        xtc_net_setnonblock(conn_fd);
+        /* Non-blocking accept: XTC_E_AGAIN when another wakeup took
+         * the connection first.  Out of descriptors or memory, the
+         * connection stays queued and the socket stays readable, so
+         * wait a moment for some to come back instead of spinning.
+         * Waiting cures no other error, so report it and stop. */
+        rc = xtc_net_accept(listen_fd, &conn_fd);
+        if (rc == XTC_E_AGAIN) continue;
+        if (rc == XTC_E_RESOURCE || rc == XTC_E_NOMEM) {
+            (void)xtc_proc_sleep(10LL * 1000 * 1000);
+            continue;
+        }
+        if (rc != XTC_OK) {
+            fprintf(stderr, "accept: %s\n", xtc_strerror(rc));
+            break;
+        }
 
-        a = malloc(sizeof *a);
+        if ((a = malloc(sizeof *a)) == NULL) {
+            xtc_net_close(conn_fd);
+            continue;
+        }
         a->fd = conn_fd;
-        xtc_proc_spawn(__xtc_current_loop, conn_proc, a, NULL, &pid);
+        if (xtc_proc_spawn(loop, conn_proc, a, NULL, &pid) != XTC_OK) {
+            xtc_net_close(conn_fd);
+            free(a);
+        }
     }
 }
 
 int
 main(void)
 {
-    xtc_loop_t *loop;
     xtc_tcp_opts_t opts = XTC_TCP_OPTS_DEFAULT;
-    int listen_fd;
     xtc_pid_t pid;
+    int rc;
 
-    if (xtc_net_listen(XTC_NET_INET, "127.0.0.1", 7777, &opts, &listen_fd)
-        != XTC_OK) {
-        perror("listen");
+    /* A write to a client that has gone raises SIGPIPE, which kills the
+     * process by default.  Ignored, write returns -1 instead. */
+    signal(SIGPIPE, SIG_IGN);
+
+    rc = xtc_net_listen(XTC_NET_INET, "127.0.0.1", 7777, &opts, &listen_fd);
+    if (rc != XTC_OK) {
+        fprintf(stderr, "listen: %s\n", xtc_strerror(rc));
         return 1;
     }
-    xtc_loop_init(&loop);
-    xtc_proc_spawn(loop, listener, &listen_fd, NULL, &pid);
+    if ((rc = xtc_loop_init(&loop)) != XTC_OK ||
+        (rc = xtc_proc_spawn(loop, listener, NULL, NULL, &pid)) != XTC_OK) {
+        fprintf(stderr, "start: %s\n", xtc_strerror(rc));
+        return 1;
+    }
     printf("echo server listening on 127.0.0.1:7777\n");
     xtc_loop_run(loop);
+    /* The listener returns only on an error, so this is a failure. */
     xtc_loop_fini(loop);
-    close(listen_fd);
-    return 0;
+    xtc_net_close(listen_fd);
+    return 1;
 }
 ```
 
 Compile and run:
 
 ```sh
-cc echo_server.c -lxtc -lpthread -o echo_server
+cc echo_server.c $(pkg-config --cflags --libs --static xtc) -o echo_server
 ./echo_server &
 nc 127.0.0.1 7777
 hello
@@ -368,9 +425,15 @@ What's happening:
 * The `listener` process loops on `xtc_proc_wait_fd(listen_fd,
   XTC_IO_READABLE, -1)` -- this sleeps the process until the listen
   fd has a connection waiting, no busy-polling.
-* Each `accept` spawns a new `xtc_proc` for that connection.
+* Each `xtc_net_accept` returns a non-blocking socket and the
+  listener spawns a new `xtc_proc` for it.
 * The conn_proc loops on `xtc_proc_wait_fd(client_fd, ...)` and
   echoes bytes back.
+* A badly behaved client does not end the server.  One that leaves
+  before its answer makes `write` fail, because `SIGPIPE` is ignored.
+  One that reads slowly parks its own process in `write_all`.  When the
+  process runs out of descriptors, new clients wait in the accept queue
+  until others leave.
 
 A thousand idle connections cost a thousand sleeping fibers -- each
 proc is ~512 bytes, no thread per connection.  When a connection

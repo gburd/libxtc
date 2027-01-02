@@ -146,7 +146,7 @@ main(void)
 
 Compile and run:
 ```sh
-cc my.c -lxtc -lpthread -o my && ./my
+cc my.c $(pkg-config --cflags --libs --static xtc) -o my && ./my
 got 5 bytes from worker
 ```
 

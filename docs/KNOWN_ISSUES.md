@@ -6,6 +6,29 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (2.1.16): a client could end a server copied from the documentation
+
+Three texts in the documentation were wrong in a way that a remote peer
+decides.  Anyone who started a server from them should compare.
+
+The echo server of `docs/getting-started.md` did not ignore `SIGPIPE`, so
+clients that sent 8 KB and closed without reading ended it, in 5 of 5
+runs of 8,000 clients on io_uring and on epoll.  It took a short write for
+the end of the connection, so a client that read slowly lost its data.
+And it did not compile as printed: `accept` had no header, and it used a
+name that is not public.  It now ignores the signal, writes the rest when
+the socket has room, accepts with `xtc_net_accept`, and waits 10 ms when
+there are no descriptors left.  The same clients end it in none of 20
+runs on each.  The page and the README now take the compile flags from
+pkg-config, since a bare `-lxtc -lpthread` does not link with the static
+library of an io_uring build.
+
+`docs/M_TLS.md` and xtc_tls(3) showed a handshake loop that called
+`abort()` on any result but `XTC_OK` and `XTC_E_AGAIN`, which a peer that
+does not speak TLS produces.  The first now shows the tested
+`14_tls_echo.c`, which closes that one connection, and the second returns
+the error.
+
 ## FIXED (2.1.16): two lock files and two headers did not carry PostgreSQL's notice
 
 `src/ptc/lock_lw.c` and `src/ptc/lock_lr.c` said in their headers that
@@ -471,7 +494,7 @@ four objects that are not the cache's.
 the cache off that list last.  A reap on another thread in between found
 the cache, released its chunks a second time, and the process died on
 the double free.  `xtc_slab_reaper_spawn`'s proc and the memory-pressure
-listener (`xtc_slab_pressure_create`) both call `xtc_slab_reap_all`, so
+listener (`xtc_slab_pressure_listen`) both call `xtc_slab_reap_all`, so
 a program that uses either and destroys a cache, a loop, or a lock
 manager could meet it.  2.1.15 has it.
 
@@ -536,7 +559,8 @@ moment out instead.
 Three smaller losses went with it.  A close staged in the turn that
 stops the system never ran, and the descriptor stayed open; the stop now
 closes it.  The buffer of a recv that completed after the shard had
-looked for completions for the last time was not freed; it now is.  A
+looked for completions for the last time was not freed; it now is,
+unless more than 4096 receives are due on the shard at that moment.  A
 completion that found the ring of 4096 full was dropped, and its Isolate
 waited for good; it now waits for room.
 
@@ -552,6 +576,27 @@ test then sends the next client nothing.
 `test_tnt_close` covers each of these but the last, and fails before on
 io_uring and epoll alike.  kqueue was not run.
 
+## OPEN: an `xtc_tnt` operation that gets no memory never completes
+
+`xtc_tnt_submit_recv`, `xtc_tnt_io_send`, `xtc_tnt_io_send_owned`, and
+`xtc_tnt_submit_close` note the operation, and the shard makes a process
+for it once the handler has returned.  If there is no memory for that
+process the operation is dropped: the call had returned `XTC_TNT_IO_OK`,
+no completion comes, and the Isolate waits for good.  A close lost that
+way leaves its descriptor open.  Measured with one failed allocation, a
+recv whose byte was there and a close, on io_uring and epoll: no
+completion in 2 s, and the descriptor still open.  2.1.15 does the same.
+`xtc_tnt_register_timer`, which returns nothing, drops its timer in the
+same case.
+
+A program that has to go on after memory ran out can arm a timer before
+it stages an operation, and stage a close of the descriptor if the timer
+comes first.  Measured: that close completes after a lost recv and after
+a lost close, and it ends a recv that is only slow with `-ECANCELED`.
+Development releases from 2027.01.02 on return `XTC_TNT_IO_TOO_MANY`
+from the call that stages the operation.  That is a new result for a
+call that had returned `XTC_TNT_IO_OK`, so this line keeps what it does.
+
 ## FIXED (2.1.16): one message to an `xtc_tnt` shard's process stopped the shard
 
 A shard and each of its I/O couriers is a process, and waits for a
@@ -562,8 +607,8 @@ yielding, and its loop ran nothing else again: 0 timer messages in the
 next second where there had been about 950.  One to a courier ended its
 recv with -1, as if the connection had failed.  The library sends
 neither anything, but `xtc_inspect_procs` shows both, so a program that
-messages every process it finds could do it.  Mail no longer ends their waits.  `test_tnt_close`'s `MAIL` fails
-before.
+messages every process it finds could do it.  Mail no longer ends their
+waits.  `test_tnt_close`'s `MAIL` fails before.
 
 ## FIXED (2.1.16): a supervised child whose restart failed was gone, and nothing said so
 

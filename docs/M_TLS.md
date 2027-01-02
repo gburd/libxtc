@@ -142,22 +142,19 @@ if (rc <= 0) {
 }
 ```
 
-`xtc_tls_handshake` wraps this and exposes `wants_read/wants_write`.
-Caller pattern:
+`xtc_tls_handshake` wraps this and exposes `wants_read/wants_write`:
+on `XTC_E_AGAIN` the caller waits for the direction that they name, and
+calls it again.
 
-```c
-xtc_tls_t *tls;
-xtc_tls_create(ctx, fd, &tls);
-for (;;) {
-    int rc = xtc_tls_handshake(tls);
-    if (rc == XTC_OK) break;
-    if (rc != XTC_E_AGAIN) abort();   /* hard error */
-    uint32_t want = xtc_tls_wants_read(tls)
-        ? XTC_IO_READABLE : XTC_IO_WRITABLE;
-    xtc_io_mod_fd(io, fd, want, tls);
-    /* await event ... */
-}
-```
+Any result but `XTC_OK` and `XTC_E_AGAIN` is about one connection.  A
+peer that sends something other than TLS, or a certificate that does not
+verify, is an ordinary event for a server: destroy the `xtc_tls_t`, close
+the socket, and go on serving the others.
+
+Here are a server and a client that verifies it, two processes on one
+loop:
+
+{% include snippet.html file="14_tls_echo.c" region="full" %}
 
 ## Memory + allocation strategy
 
