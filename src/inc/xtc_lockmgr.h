@@ -87,11 +87,17 @@ typedef enum xtc_lock_victim_policy {
 
 /* Custom victim-picker.  Called when victim policy is
  * XTC_LOCK_VICTIM_CUSTOM and the deadlock detector finds a cycle.
- * The implementation receives the locker IDs participating in the
- * cycle (length n_candidates >= 2) and must return an index in
- * [0, n_candidates).  May call into xtc_proc / xtc_send / xtc_recv
- * during the choice -- e.g. to consult an external decision oracle
- * or a randomness producer.  Must not block indefinitely.
+ * The implementation receives the IDs of every locker on the cycle
+ * (n_candidates >= 2, with no upper limit; a locker with two waits on it
+ * is there twice) and returns an index in [0, n_candidates).  Any other
+ * value leaves the choice to XTC_LOCK_VICTIM_DEFAULT.
+ *
+ * It runs with the whole lock manager locked.  It must return promptly,
+ * must not park (no xtc_recv, no xtc_proc_sleep, no lock that parks),
+ * and must not call the manager; xtc_send is allowed.  Parking here
+ * stops every user of the manager, and hangs the loop when the other
+ * party needs it.  To consult another process, keep its latest advice
+ * where the picker can read it.
  *
  * NB it runs on whichever thread drives detection: the manager's own
  * detector thread in XTC_LOCK_DETECT_PERIODIC (the default), and the
@@ -107,6 +113,16 @@ typedef enum xtc_lock_detect_mode {
 	XTC_LOCK_DETECT_ON_BLOCK  = 1,    /* every conflict triggers detector synchronously */
 	XTC_LOCK_DETECT_NONE      = 2     /* no detection; caller must drive */
 } xtc_lock_detect_mode_t;
+
+/* NB: XTC_LOCK_DETECT_ON_BLOCK looks for a deadlock only when a request
+ * blocks.  While one proc of a locker waits, a lock that another proc of
+ * it is granted or upgrades can close a cycle through that wait, and that
+ * deadlock is found only when some later request blocks.  Use
+ * XTC_LOCK_DETECT_PERIODIC, or call xtc_lockmgr_check_deadlocks as well,
+ * if two procs can act for one locker at the same time.  With one proc for
+ * each locker it cannot happen.  XTC_LOCK_VICTIM_EXPIRE needs one of the
+ * two in any case: a deadline that passes during a deadlock makes no
+ * request block. */
 
 typedef struct xtc_lockmgr_opts {
 	int      n_partitions;            /* hash buckets; 0 = default 64 */
@@ -233,7 +249,13 @@ XTC_API int  xtc_lock_get(xtc_lockmgr_t *mgr, xtc_locker_t locker,
 XTC_API int  xtc_lock_put(xtc_lockmgr_t *mgr, xtc_locker_t locker,
                           const void *obj, size_t obj_size);
 
-/* @context ANY */
+/* Release every lock the locker holds and abort its waits, which return
+ * XTC_E_DEADLK.  A wait that was granted but has not returned yet is
+ * aborted as well, and its lock is free at once.  Returns the number of
+ * locks released, or XTC_E_INVAL for a NULL mgr.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_lock_release_all(xtc_lockmgr_t *mgr, xtc_locker_t locker);
 
 /* Atomic mode change on a held lock.  "Stronger" and "weaker" come from
@@ -290,7 +312,18 @@ XTC_API int  xtc_lock_downgrade(xtc_lockmgr_t *mgr, xtc_locker_t locker,
 XTC_API int  xtc_lock_vec(xtc_lockmgr_t *mgr, xtc_locker_t locker,
                           xtc_lock_req_t *reqs, int n_reqs, int *out_executed);
 
-/* @context ANY */
+/* Break every deadlock there is now: abort one locker of each cycle, by
+ * the victim policy.  That locker's waits return XTC_E_DEADLK and its
+ * locks are released.  A locker is on a cycle when it waits for a holder
+ * of the lock, or for a waiter queued ahead of it that a holder keeps
+ * out, and the chain leads back to it.  A locker that only waits for
+ * deadlocked ones is not aborted.  *n_aborted (may be NULL) is the number
+ * of lockers aborted.  Uses little stack, however many lockers wait, so a
+ * fiber may call it, and no memory but the list a custom picker is given;
+ * without that XTC_LOCK_VICTIM_DEFAULT chooses.
+ *
+ * @context ANY
+ */
 XTC_API int  xtc_lockmgr_check_deadlocks(xtc_lockmgr_t *mgr, int *n_aborted);
 
 /* Mark a locker as "failed" (typically because the owning thread

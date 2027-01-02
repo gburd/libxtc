@@ -43,6 +43,7 @@
 #include "xtc_cfg.h"
 #include "xtc_exec.h"
 #include "xtc_io.h"
+#include "xtc_lockmgr.h"
 #include "xtc_loop.h"
 #include "xtc_mctx.h"
 #include "xtc_proc.h"
@@ -899,6 +900,37 @@ test_io(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- lock manager ---------------------------------------------------- */
+
+static int
+step_lockmgr(int *ok)
+{
+	xtc_lockmgr_opts_t o = XTC_LOCKMGR_OPTS_INIT;
+	xtc_lockmgr_t *m = NULL;
+	xtc_locker_t l;
+	int rc;
+
+	o.detect_mode = XTC_LOCK_DETECT_NONE;
+	arm();
+	rc = xtc_lockmgr_create(&o, &m);
+	if (rc == XTC_OK && (rc = xtc_lockmgr_id(m, &l)) == XTC_OK)
+		rc = xtc_lock_get(m, l, "k", 1, XTC_LOCK_X, 0);
+	disarm();
+	/* A failure leaves nothing held. */
+	*ok = m == NULL ? rc != XTC_OK :
+	    xtc_lockmgr_n_held(m) == (rc == XTC_OK);
+	xtc_lockmgr_destroy(m);
+	return rc;
+}
+
+static MunitResult
+test_lockmgr(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	sweep("lockmgr", step_lockmgr);
+	return MUNIT_OK;
+}
+
 #define T(name, fn) { name, fn, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 /* A KNOWN, reported bug can be listed as
  *   { name, fn, NULL, NULL, MUNIT_TEST_OPTION_TODO, NULL }
@@ -927,6 +959,7 @@ static MunitTest tests[] = {
 	T("/monitor_gone",     test_monitor_gone),
 	T("/mctx",             test_mctx),
 	T("/slab",             test_slab),
+	T("/lockmgr",          test_lockmgr),
 	/* KI-059: the per-backend xtc_io_create/destroy cleanup edges.
 	 * Covers a different set in each build; the case logs which. */
 	T("/io",               test_io),

@@ -64,18 +64,39 @@ static const uint8_t XTC_DEFAULT_CONFLICTS_9[9 * 9] = {
 
 /* ----- structures -------------------------------------------- */
 
+/*
+ * A wait ends in two steps.  The release that grants it moves the entry
+ * to the granted list; `owned` is set later, when the waiter itself runs
+ * and returns XTC_OK.  In between the entry keeps others out, but the
+ * caller still has a pointer to it and has been promised nothing, so
+ * every other call for that locker treats it as a wait, not as a lock.
+ */
 struct lock_entry {
+	uint64_t           id;            /* in its partition; never reused */
 	xtc_locker_t       locker;
 	xtc_lock_mode_t    mode;
 	pthread_cond_t     cv;            /* thread waiter (is_fiber == 0) */
 	xtc_waker_t        waker;         /* fiber waiter (is_fiber == 1) */
 	int                is_fiber;      /* 0 = thread/cv, 1 = fiber/waker */
 	int                granted;
+	int                owned;         /* the granted lock is the caller's */
 	int aborted;
 	int                from_pool;     /* 1 = recycle to slab, 0 = free() */
 	struct lock_entry *prev;
 	struct lock_entry *next;
 	struct lock_obj   *obj;
+
+	/* The deadlock detector's, for a waiting entry and valid only while
+	 * a pass holds every partition lock (see "deadlock detection"). */
+	struct lock_entry *dd_chain;      /* next in xtc_lockmgr.dd_waits */
+	struct lock_entry *dd_ahead;      /* the wait it is queued behind */
+	struct lock_entry *dd_parent;     /* the wait the search came from */
+	struct lock_entry *dd_holder;     /* the holder it is looking at */
+	struct lock_entry *dd_wait;       /* that holder's wait it took last */
+	uint8_t            dd_state;      /* DD_NEW, DD_PATH, DD_DONE */
+	uint8_t            dd_queued;     /* dd_ahead has been taken */
+	uint8_t            dd_root;       /* reaches no wait seen before it */
+	uint32_t           dd_low;        /* the lowest number it reaches */
 };
 
 struct lock_obj {
@@ -91,6 +112,7 @@ struct lock_obj {
 struct lock_partition {
 	pthread_mutex_t  lock;
 	struct lock_obj *table;
+	uint64_t         last_id;          /* the newest lock_entry.id */
 };
 
 struct locker_rec {
@@ -111,6 +133,8 @@ struct lock_pool {
 	pthread_mutex_t      lock;          /* legacy hwm tracking */
 	int                  hwm;           /* high-water mark for stats */
 };
+
+#define DD_BUCKETS 256
 
 struct xtc_lockmgr {
 	xtc_lockmgr_opts_t  opts;
@@ -134,6 +158,8 @@ struct xtc_lockmgr {
 	uint64_t n_releases;
 	uint64_t n_deadlocks_found;
 	uint64_t n_timeouts;
+
+	struct lock_entry     *dd_waits[DD_BUCKETS]; /* by locker; a pass's */
 
 	pthread_t              detector_thread;
 	int                    detector_running;
@@ -215,11 +241,12 @@ __hash(const void *data, size_t size)
 #define POOL_HWM_LIMIT  4096   /* cap pool size to bound memory */
 
 static struct lock_entry *
-__entry_alloc(xtc_lockmgr_t *m)
+__entry_alloc(xtc_lockmgr_t *m, struct lock_partition *p)
 {
 	struct lock_entry *e = xtc_slab_alloc(m->pool.slab);
 	if (e == NULL) return NULL;
 	memset(e, 0, sizeof *e);
+	e->id = ++p->last_id;
 	(void)pthread_cond_init(&e->cv, NULL);
 	return e;
 }
@@ -395,12 +422,23 @@ __has_waiters(struct lock_obj *o)
 	return 0;
 }
 
+/* The newest entry granted to locker on o, owned or not, or NULL. */
 static struct lock_entry *
 __find_granted(struct lock_obj *o, xtc_locker_t locker)
 {
 	struct lock_entry *e;
 	for (e = o->granted; e != NULL; e = e->next)
 		if (e->locker == locker) return e;
+	return NULL;
+}
+
+/* The newest lock that locker owns on o, or NULL. */
+static struct lock_entry *
+__find_owned(struct lock_obj *o, xtc_locker_t locker)
+{
+	struct lock_entry *e;
+	for (e = o->granted; e != NULL; e = e->next)
+		if (e->locker == locker && e->owned) return e;
 	return NULL;
 }
 
@@ -448,6 +486,7 @@ xtc_lockmgr_create(const xtc_lockmgr_opts_t *opts, xtc_lockmgr_t **out)
 
 	if ((rc = __os_calloc((size_t)m->n_parts, sizeof *m->parts,
 	    (void **)&m->parts)) != XTC_OK) {
+		xtc_slab_destroy(m->pool.slab);
 		(void)pthread_mutex_destroy(&m->pool.lock);
 		(void)pthread_mutex_destroy(&m->locker_lock);
 		__os_free(m);
@@ -521,10 +560,16 @@ static void __release_entry_locked(xtc_lockmgr_t *m,
     struct lock_partition *p, struct lock_obj *o, struct lock_entry *e);
 static void __promote_waiters_locked(xtc_lockmgr_t *m, struct lock_obj *o);
 
+/*
+ * Get mode on o for locker, waiting up to timeout_ns.  The caller holds
+ * p->lock, which a wait drops.  When the call waited and returns XTC_OK,
+ * *waited is the entry it was granted.  XTC_OK without a wait leaves it
+ * alone, and after an error it may point to an entry that is gone.
+ */
 static int
 __do_acquire_locked(xtc_lockmgr_t *m, struct lock_partition *p,
-                    struct lock_obj *o, xtc_locker_t locker,
-                    xtc_lock_mode_t mode, int64_t timeout_ns)
+    struct lock_obj *o, xtc_locker_t locker, xtc_lock_mode_t mode,
+    int64_t timeout_ns, struct lock_entry **waited)
 {
 	struct lock_entry *e, *prior;
 	struct locker_rec *lr;
@@ -546,7 +591,8 @@ __do_acquire_locked(xtc_lockmgr_t *m, struct lock_partition *p,
 	 *   - anything else takes the normal path below, as a CONVERSION.
 	 */
 	prior = __find_granted(o, locker);
-	if (prior != NULL && !__conflicts(m, prior->mode, mode)) {
+	if (prior != NULL && prior->owned &&
+	    !__conflicts(m, prior->mode, mode)) {
 		if (__dominates(m, prior->mode, mode))
 			return XTC_OK;
 		if (__dominates(m, mode, prior->mode) &&
@@ -573,21 +619,21 @@ __do_acquire_locked(xtc_lockmgr_t *m, struct lock_partition *p,
 	/*
 	 * A CONVERSION -- a request by a locker that already holds a lock on
 	 * this object -- is not queued behind waiters.  Those waiters may be
-	 * waiting for this very locker to release, and the detector only
-	 * sees waiter -> holder edges, so FIFO-queueing the conversion made
-	 * an undetectable deadlock: A holds S, W waits for X (blocked by A),
-	 * A asks for X and, though A is the sole holder, waits behind W
-	 * forever.  A conversion is granted when no other HOLDER conflicts,
+	 * waiting for this very locker to release, so FIFO-queueing the
+	 * conversion would make a deadlock of its own: A holds S, W waits for
+	 * X (blocked by A), A asks for X and, though A is the sole holder,
+	 * waits behind W.  A conversion is granted when no other HOLDER conflicts,
 	 * and if it must wait it goes to the head of the queue (conversions
 	 * before new requests, as in Gray and Reuter).
 	 */
 	if (!__has_conflict_granted(m, o, locker, mode) &&
 	    (prior != NULL || !__has_waiters(o))) {
-		e = __entry_alloc(m);
+		e = __entry_alloc(m, p);
 		if (e == NULL) return XTC_E_NOMEM;
 		e->locker = locker;
 		e->mode = mode;
 		e->granted = 1;
+		e->owned = 1;
 		e->obj = o;
 		e->next = o->granted;
 		if (o->granted) o->granted->prev = e;
@@ -609,7 +655,7 @@ __do_acquire_locked(xtc_lockmgr_t *m, struct lock_partition *p,
 
 	if (timeout_ns == 0) return XTC_E_AGAIN;
 
-	e = __entry_alloc(m);
+	e = __entry_alloc(m, p);
 	if (e == NULL) return XTC_E_NOMEM;
 	e->locker = locker;
 	e->mode = mode;
@@ -776,6 +822,8 @@ __do_acquire_locked(xtc_lockmgr_t *m, struct lock_partition *p,
 		__promote_waiters_locked(m, o);
 		__obj_maybe_free(m, p, o);
 	} else {
+		e->owned = 1;
+		*waited = e;
 		xtc_atomic_fetch_sub_i32(&m->n_waiting, 1, xtc_mo_relaxed);
 		xtc_atomic_fetch_add_i32(&m->n_held, 1, xtc_mo_relaxed);
 		xtc_atomic_fetch_add_u64(&m->n_acquires, 1, xtc_mo_relaxed);
@@ -823,6 +871,7 @@ xtc_lock_get(xtc_lockmgr_t *m, xtc_locker_t locker,
 	uint32_t h;
 	struct lock_partition *p;
 	struct lock_obj *o;
+	struct lock_entry *waited;
 	int rc;
 
 	if (m == NULL || obj == NULL || obj_size == 0) return XTC_E_INVAL;
@@ -838,7 +887,7 @@ xtc_lock_get(xtc_lockmgr_t *m, xtc_locker_t locker,
 		(void)__xtc_mtx_unlock(&p->lock);
 		return XTC_E_NOMEM;
 	}
-	rc = __do_acquire_locked(m, p, o, locker, mode, timeout_ns);
+	rc = __do_acquire_locked(m, p, o, locker, mode, timeout_ns, &waited);
 	(void)__xtc_mtx_unlock(&p->lock);
 	if (rc == XTC_E_ABORTED) __lockmgr_kill_deliver();
 	return rc;
@@ -848,21 +897,24 @@ xtc_lock_get(xtc_lockmgr_t *m, xtc_locker_t locker,
  * Grant the waiters at the head of o's queue that no longer conflict
  * with the granted set.  Called with the partition lock held after a
  * release, and after a waiter leaves the queue ungranted (aborted or
- * timed out), since that can unblock the waiters behind it.  Buggify
- * (lock.grant.skip_head): on a seeded coin, promote a LATER
- * grantable waiter before an earlier one, a legal reordering (the
- * manager makes no strict-FIFO promise) that explores the pessimal
- * wake order where fairness/detector bugs hide.  Bounded so it can
- * never STARVE: we only defer waiter `w` when a strictly-later
- * grantable waiter exists to promote in its place, so every release
- * that can make progress still does, in a different order.  A no-op in
- * production.
+ * timed out), since that can unblock the waiters behind it.  On return
+ * no waiter is left that could be granted: a holder keeps out the first
+ * live one.
+ *
+ * Buggify (lock.grant.skip_head): on a seeded coin, pass a waiter over so
+ * that a later one is granted before it, a legal reordering (the manager
+ * makes no strict-FIFO promise) that explores the pessimal wake order
+ * where fairness/detector bugs hide.  A second walk then grants each one
+ * passed over, unless a later one that was granted keeps it out.  A no-op
+ * in production.
  */
 static void
 __promote_waiters_locked(xtc_lockmgr_t *m, struct lock_obj *o)
 {
 	struct lock_entry *w, *nw;
+	int passed_over = 0, second = 0;
 
+again:
 	for (w = o->waiting; w != NULL; w = nw) {
 		nw = w->next;
 		/* An aborted waiter (a deadlock victim, a failchk'd or
@@ -874,16 +926,10 @@ __promote_waiters_locked(xtc_lockmgr_t *m, struct lock_obj *o)
 		    xtc_atomic_load_i32(&w->aborted, xtc_mo_acquire))
 			continue;
 		if (__has_conflict_granted(m, o, w->locker, w->mode)) break;
-		if (XTC_SIM_BUGGIFY("lock.grant.skip_head") &&
+		if (!second && XTC_SIM_BUGGIFY("lock.grant.skip_head") &&
 		    xtc_sim_buggify_fault(250)) {
-			struct lock_entry *later;
-			int have_later = 0;
-			for (later = nw; later != NULL; later = later->next) {
-				if (!__has_conflict_granted(m, o, later->locker,
-				    later->mode)) { have_later = 1; break; }
-			}
-			if (have_later)
-				continue;   /* defer w; a later waiter promotes */
+			passed_over = 1;
+			continue;
 		}
 		if (w->prev) w->prev->next = w->next;
 		else         o->waiting    = w->next;
@@ -895,6 +941,10 @@ __promote_waiters_locked(xtc_lockmgr_t *m, struct lock_obj *o)
 		o->granted = w;
 		w->granted = 1;
 		__entry_wake(w);
+	}
+	if (passed_over && !second) {
+		second = 1;
+		goto again;
 	}
 }
 
@@ -933,6 +983,63 @@ __release_entry_locked(xtc_lockmgr_t *m, struct lock_partition *p,
 	__obj_maybe_free(m, p, o);
 }
 
+/*
+ * Take back a lock whose waiter has not run since it was granted: the
+ * entry goes back to the queue as an aborted wait, which its owner then
+ * unlinks and frees.  The lock is free at once, not when that owner runs.
+ */
+static void
+__ungrant_locked(xtc_lockmgr_t *m, struct lock_obj *o, struct lock_entry *e)
+{
+	if (e->prev) e->prev->next = e->next;
+	else         o->granted    = e->next;
+	if (e->next) e->next->prev = e->prev;
+	e->granted = 0;
+	e->next = NULL;
+	e->prev = o->waiting_tail;
+	if (o->waiting_tail) o->waiting_tail->next = e;
+	else                 o->waiting            = e;
+	o->waiting_tail = e;
+	xtc_atomic_store_i32(&e->aborted, 1, xtc_mo_release);
+	__entry_wake(e);
+	__promote_waiters_locked(m, o);
+}
+
+/*
+ * Abort every wait and release every lock of locker in partition p, whose
+ * lock the caller holds.  Returns the number of locks released.
+ */
+static int
+__drop_locker_locked(xtc_lockmgr_t *m, struct lock_partition *p,
+                     xtc_locker_t locker)
+{
+	struct lock_obj *o, *no;
+	struct lock_entry *e, *ne;
+	int rel = 0;
+
+	for (o = p->table; o != NULL; o = no) {
+		no = o->next;
+		/* The waits first.  That only sets the aborted flag and wakes;
+		 * the last release below may free o. */
+		for (e = o->waiting; e != NULL; e = e->next) {
+			if (e->locker != locker) continue;
+			xtc_atomic_store_i32(&e->aborted, 1, xtc_mo_release);
+			__entry_wake(e);
+		}
+		for (e = o->granted; e != NULL; e = ne) {
+			ne = e->next;
+			if (e->locker != locker) continue;
+			if (e->owned || XTC_DST_BUG(XTC_DST_BUG_UNSEENGRANT)) {
+				__release_entry_locked(m, p, o, e);
+				rel++;
+			} else {
+				__ungrant_locked(m, o, e);
+			}
+		}
+	}
+	return rel;
+}
+
 int
 xtc_lock_put(xtc_lockmgr_t *m, xtc_locker_t locker,
              const void *obj, size_t obj_size)
@@ -948,14 +1055,9 @@ xtc_lock_put(xtc_lockmgr_t *m, xtc_locker_t locker,
 	p = &m->parts[h % (uint32_t)m->n_parts];
 	(void)__xtc_mtx_lock(&p->lock);
 	o = __obj_lookup(p, obj, obj_size, h);
-	if (o != NULL) {
-		for (e = o->granted; e != NULL; e = e->next) {
-			if (e->locker == locker) {
-				__release_entry_locked(m, p, o, e);
-				rc = XTC_OK;
-				break;
-			}
-		}
+	if (o != NULL && (e = __find_owned(o, locker)) != NULL) {
+		__release_entry_locked(m, p, o, e);
+		rc = XTC_OK;
 	}
 	(void)__xtc_mtx_unlock(&p->lock);
 	return rc;
@@ -968,36 +1070,68 @@ xtc_lock_release_all(xtc_lockmgr_t *m, xtc_locker_t locker)
 	if (m == NULL) return XTC_E_INVAL;
 	for (i = 0; i < m->n_parts; i++) {
 		struct lock_partition *p = &m->parts[i];
-		struct lock_obj *o, *no;
 		(void)__xtc_mtx_lock(&p->lock);
-		for (o = p->table; o != NULL; o = no) {
-			struct lock_entry *e, *ne;
-			no = o->next;
-			/* Abort this locker's waiters first.  This only sets
-			 * the aborted flag and signals; it does not free o.
-			 * The granted-release loop runs last because its final
-			 * __release_entry_locked may free o via __obj_maybe_free
-			 * -- so nothing may touch o afterward.  (Same ordering
-			 * the deadlock-victim path uses.) */
-			for (e = o->waiting; e != NULL; e = ne) {
-				ne = e->next;
-				if (e->locker == locker) {
-					xtc_atomic_store_i32(&e->aborted, 1,
-					    xtc_mo_release);
-					__entry_wake(e);
-				}
-			}
-			for (e = o->granted; e != NULL; e = ne) {
-				ne = e->next;
-				if (e->locker == locker) {
-					__release_entry_locked(m, p, o, e);
-					rel++;
-				}
-			}
-		}
+		rel += __drop_locker_locked(m, p, locker);
 		(void)__xtc_mtx_unlock(&p->lock);
 	}
 	return rel;
+}
+
+/* Change the mode of a lock its locker owns, and the locker's count of
+ * write locks with it. */
+static void
+__set_mode_locked(xtc_lockmgr_t *m, struct lock_entry *e,
+    xtc_lock_mode_t mode)
+{
+	struct locker_rec *lr;
+	int dw = __is_write_mode(mode) - __is_write_mode(e->mode);
+
+	e->mode = mode;
+	if (dw == 0)
+		return;
+	(void)__xtc_mtx_lock(&m->locker_lock);
+	lr = __locker_find(m, e->locker);
+	(void)__xtc_mtx_unlock(&m->locker_lock);
+	if (lr != NULL)
+		xtc_atomic_fetch_add_i32(&lr->n_write_held, dw, xtc_mo_relaxed);
+}
+
+/*
+ * An upgrade waited and was granted e, a second lock of its locker on o.
+ * An upgrade does not add a lock, it changes the mode of one: raise the
+ * lock it was called for, number id, and drop e.
+ *
+ * Another proc of the same locker may have put, upgraded, or converted
+ * that lock during the wait.  When it is gone e stands in for it, and when
+ * neither mode covers the other the locker needs both.
+ */
+static void
+__upgrade_finish_locked(xtc_lockmgr_t *m, struct lock_partition *p,
+    struct lock_obj *o, struct lock_entry *e, uint64_t id)
+{
+	struct lock_entry *held;
+
+#if XTC_DST_BUG(XTC_DST_BUG_UPGRADE_DROPS_SECOND)
+	int n = 0;
+
+	(void)id;
+	for (held = o->granted; held != NULL; held = held->next)
+		if (held->locker == e->locker && held->owned && n++ == 1)
+			break;
+	if (held != NULL)
+		__release_entry_locked(m, p, o, held);
+	return;
+#endif
+	for (held = o->granted; held != NULL; held = held->next)
+		if (held->id == id)
+			break;
+	if (held == NULL)
+		return;
+	if (__dominates(m, e->mode, held->mode))
+		__set_mode_locked(m, held, e->mode);
+	else if (!__dominates(m, held->mode, e->mode))
+		return;
+	__release_entry_locked(m, p, o, e);
 }
 
 int
@@ -1021,7 +1155,7 @@ xtc_lock_upgrade(xtc_lockmgr_t *m, xtc_locker_t locker,
 		(void)__xtc_mtx_unlock(&p->lock);
 		return XTC_E_INVAL;
 	}
-	cur = __find_granted(o, locker);
+	cur = __find_owned(o, locker);
 	if (cur == NULL) {
 		(void)__xtc_mtx_unlock(&p->lock);
 		return XTC_E_INVAL;
@@ -1041,7 +1175,8 @@ xtc_lock_upgrade(xtc_lockmgr_t *m, xtc_locker_t locker,
 		 * the deadline.
 		 */
 		struct locker_rec *lr;
-		struct lock_entry *ne, *e;
+		struct lock_entry *e = NULL;
+		uint64_t id = cur->id;
 		int64_t bound = -1;
 		(void)__xtc_mtx_lock(&m->locker_lock);
 		lr = __locker_find(m, locker);
@@ -1050,43 +1185,15 @@ xtc_lock_upgrade(xtc_lockmgr_t *m, xtc_locker_t locker,
 			bound = (lr->deadline_ns > now) ? lr->deadline_ns - now : 0;
 		}
 		(void)__xtc_mtx_unlock(&m->locker_lock);
-		rc = __do_acquire_locked(m, p, o, locker, new_mode, bound);
-		if (rc == XTC_OK) {
-			/*
-			 * The wait granted a SECOND entry at new_mode (the
-			 * newest of this locker's, head-most).  An upgrade
-			 * changes the mode of the lock the caller holds; it
-			 * does not add one -- before 1.50 it left the old
-			 * entry too, so a single xtc_lock_put released the
-			 * new mode and silently kept the old one.  Drop the
-			 * next-newest entry, the one that was upgraded.
-			 */
-			ne = __find_granted(o, locker);
-			for (e = (ne != NULL) ? ne->next : NULL; e != NULL;
-			    e = e->next)
-				if (e->locker == locker)
-					break;
-			if (e != NULL)
-				__release_entry_locked(m, p, o, e);
-		}
+		rc = __do_acquire_locked(m, p, o, locker, new_mode, bound, &e);
+		if (rc == XTC_OK && e != NULL)
+			__upgrade_finish_locked(m, p, o, e, id);
 		(void)__xtc_mtx_unlock(&p->lock);
 		if (rc == XTC_E_ABORTED) __lockmgr_kill_deliver();
 		return rc;
 	}
 	/* In-place upgrade. */
-	{
-		struct locker_rec *lr;
-		(void)__xtc_mtx_lock(&m->locker_lock);
-		lr = __locker_find(m, locker);
-		(void)__xtc_mtx_unlock(&m->locker_lock);
-		if (lr && !__is_write_mode(cur->mode) && __is_write_mode(new_mode))
-			xtc_atomic_fetch_add_i32(&lr->n_write_held, 1,
-			    xtc_mo_relaxed);
-		else if (lr && __is_write_mode(cur->mode) && !__is_write_mode(new_mode))
-			xtc_atomic_fetch_sub_i32(&lr->n_write_held, 1,
-			    xtc_mo_relaxed);
-		cur->mode = new_mode;
-	}
+	__set_mode_locked(m, cur, new_mode);
 	(void)__xtc_mtx_unlock(&p->lock);
 	return XTC_OK;
 }
@@ -1109,7 +1216,7 @@ xtc_lock_downgrade(xtc_lockmgr_t *m, xtc_locker_t locker,
 	(void)__xtc_mtx_lock(&p->lock);
 	o = __obj_lookup(p, obj, obj_size, h);
 	if (o == NULL) { (void)__xtc_mtx_unlock(&p->lock); return XTC_E_INVAL; }
-	cur = __find_granted(o, locker);
+	cur = __find_owned(o, locker);
 	if (cur == NULL) { (void)__xtc_mtx_unlock(&p->lock); return XTC_E_INVAL; }
 	if (!__dominates(m, cur->mode, new_mode)) {
 		/* Not a downgrade by the matrix: new_mode would exclude
@@ -1151,7 +1258,7 @@ __held_snapshot(xtc_lockmgr_t *m, xtc_locker_t locker, const void *obj,
 	(void)__xtc_mtx_lock(&p->lock);
 	o = __obj_lookup(p, obj, obj_size, h);
 	for (e = (o != NULL) ? o->granted : NULL; e != NULL; e = e->next) {
-		if (e->locker != locker) continue;
+		if (e->locker != locker || !e->owned) continue;
 		if (n++ == 0) mode = e->mode;
 	}
 	(void)__xtc_mtx_unlock(&p->lock);
@@ -1282,91 +1389,167 @@ xtc_lockmgr_failchk(xtc_lockmgr_t *m, xtc_locker_t locker)
 
 /* ----- deadlock detection ---------------------------------- */
 
-#define MAX_LOCKERS  4096
-struct dd_node {
-	xtc_locker_t  id;
-	int64_t       ctime;
-	int64_t       deadline;
-	int           n_held;
-	int           n_write_held;
-	int           expired;
-	int           out_first;
-};
-struct dd_edge {
-	int next;
-	int to;
-};
-struct dd_state {
-	struct dd_node nodes[MAX_LOCKERS];
-	int            n_nodes;
-	struct dd_edge edges[MAX_LOCKERS * 8];
-	int            n_edges;
-};
+/*
+ * A pass holds every partition lock, so the queues stand still, and looks
+ * for a cycle among the waits.  A wait w cannot end before
+ *   - each locker that holds a lock w conflicts with has released it,
+ *     which it does not do while it is itself waiting: w leads to every
+ *     wait of that locker; and
+ *   - every waiter ahead of w that a holder keeps out has left the queue,
+ *     since a release grants from the head and stops at the first waiter
+ *     it cannot grant: w leads to the nearest of those, which leads to
+ *     the one before it.  A waiter ahead that no holder keeps out waits
+ *     for the same ones as w, and aborting it would not help w.
+ *
+ * Cycles of the first kind alone are broken before the others are looked
+ * for.  Otherwise a locker queued between two that deadlock over the locks
+ * they hold would be a candidate, and aborting it would not help them.
+ *
+ * The search is depth-first and keeps its path and its place in each wait
+ * in the entries themselves.  So it needs no memory, which could run out,
+ * and no recursion: a pass can run on a fiber's stack, over any number of
+ * waits.
+ */
+enum { DD_NEW = 0, DD_PATH, DD_DONE };
 
-static int
-__dd_node_idx(struct dd_state *st, xtc_locker_t id, struct locker_rec *lr,
-              int64_t now)
+static unsigned
+__dd_bucket(xtc_locker_t id)
 {
-	int i;
-	for (i = 0; i < st->n_nodes; i++)
-		if (st->nodes[i].id == id) return i;
-	if (st->n_nodes >= MAX_LOCKERS) return -1;
-	st->nodes[st->n_nodes].id = id;
-	st->nodes[st->n_nodes].ctime = lr ? lr->ctime_ns : 0;
-	st->nodes[st->n_nodes].deadline = lr ? lr->deadline_ns : -1;
-	st->nodes[st->n_nodes].expired = (lr && lr->deadline_ns > 0 &&
-	    now > lr->deadline_ns) ? 1 : 0;
-	st->nodes[st->n_nodes].n_held =
-	    lr ? xtc_atomic_load_i32(&lr->n_held, xtc_mo_relaxed) : 0;
-	st->nodes[st->n_nodes].n_write_held =
-	    lr ? xtc_atomic_load_i32(&lr->n_write_held, xtc_mo_relaxed) : 0;
-	st->nodes[st->n_nodes].out_first = -1;
-	return st->n_nodes++;
+	return (unsigned)(id % DD_BUCKETS);
+}
+
+/* File o's waits that have not been aborted in m->dd_waits. */
+static void
+__dd_collect_obj(xtc_lockmgr_t *m, struct lock_obj *o)
+{
+	struct lock_entry *w, *ahead = NULL;
+	unsigned b;
+
+	for (w = o->waiting; w != NULL; w = w->next) {
+		if (xtc_atomic_load_i32(&w->aborted, xtc_mo_acquire))
+			continue;
+		b = __dd_bucket(w->locker);
+		w->dd_chain = m->dd_waits[b];
+		m->dd_waits[b] = w;
+		w->dd_ahead = ahead;
+		if (__has_conflict_granted(m, o, w->locker, w->mode))
+			ahead = w;
+	}
 }
 
 static void
-__dd_add_edge(struct dd_state *st, int from, int to)
+__dd_collect(xtc_lockmgr_t *m)
 {
+	struct lock_obj *o;
 	int i;
-	if (from < 0 || to < 0 || st->n_edges >= MAX_LOCKERS * 8) return;
-	for (i = st->nodes[from].out_first; i >= 0; i = st->edges[i].next)
-		if (st->edges[i].to == to) return;
-	st->edges[st->n_edges].next = st->nodes[from].out_first;
-	st->edges[st->n_edges].to   = to;
-	st->nodes[from].out_first   = st->n_edges;
-	st->n_edges++;
+
+	memset(m->dd_waits, 0, sizeof m->dd_waits);
+	for (i = 0; i < m->n_parts; i++)
+		for (o = m->parts[i].table; o != NULL; o = o->next)
+			__dd_collect_obj(m, o);
 }
 
-static int
-__dd_dfs(struct dd_state *st, int u, char *color, int *parent, int *cycle_in)
+/* Mark every wait unseen, for a new search. */
+static void
+__dd_reset(xtc_lockmgr_t *m)
 {
-	int e_idx;
-	color[u] = 1;
-	for (e_idx = st->nodes[u].out_first; e_idx >= 0;
-	     e_idx = st->edges[e_idx].next) {
-		int v = st->edges[e_idx].to;
-		if (color[v] == 1) { *cycle_in = u; return 1; }
-		if (color[v] == 0) {
-			parent[v] = u;
-			if (__dd_dfs(st, v, color, parent, cycle_in)) return 1;
+	struct lock_entry *w;
+	int b;
+
+	for (b = 0; b < DD_BUCKETS; b++)
+		for (w = m->dd_waits[b]; w != NULL; w = w->dd_chain)
+			w->dd_state = DD_NEW;
+}
+
+/* Put w on the search's path, after parent (NULL: w starts it). */
+static void
+__dd_enter(struct lock_entry *w, struct lock_entry *parent)
+{
+	w->dd_state = DD_PATH;
+	w->dd_parent = parent;
+	w->dd_holder = w->obj->granted;
+	w->dd_wait = NULL;
+	w->dd_queued = 0;
+}
+
+/*
+ * The next wait that w leads to, or NULL when there are no more.  The
+ * wait it is queued behind comes last, and only with queue set.
+ */
+static struct lock_entry *
+__dd_next(xtc_lockmgr_t *m, struct lock_entry *w, int queue)
+{
+	struct lock_entry *g, *n;
+
+	while ((g = w->dd_holder) != NULL) {
+		if (g->locker != w->locker && __conflicts(m, g->mode, w->mode)) {
+			n = w->dd_wait != NULL ? w->dd_wait->dd_chain :
+			    m->dd_waits[__dd_bucket(g->locker)];
+			while (n != NULL && n->locker != g->locker)
+				n = n->dd_chain;
+			if (n != NULL) {
+				w->dd_wait = n;
+				return n;
+			}
+		}
+		w->dd_wait = NULL;
+		w->dd_holder = g->next;
+	}
+	if (!queue || w->dd_queued)
+		return NULL;
+	w->dd_queued = 1;
+	return w->dd_ahead;
+}
+
+/*
+ * Search from start for a cycle.  Returns the last wait of the cycle and
+ * sets *first to the wait it leads back to: the cycle is the path from the
+ * one to the other through dd_parent.  NULL if there is none.
+ */
+static struct lock_entry *
+__dd_search(xtc_lockmgr_t *m, struct lock_entry *start, int queue,
+    struct lock_entry **first)
+{
+	struct lock_entry *w = start, *n;
+
+	__dd_enter(start, NULL);
+	while (w != NULL) {
+		n = __dd_next(m, w, queue);
+		if (n == NULL) {
+			w->dd_state = DD_DONE;
+			w = w->dd_parent;
+		} else if (n->dd_state == DD_NEW) {
+			__dd_enter(n, w);
+			w = n;
+		} else if (n->dd_state == DD_PATH) {
+			*first = n;
+			return w;
 		}
 	}
-	color[u] = 2;
-	return 0;
+	return NULL;
 }
 
-/* Score a node for victim selection.  Higher = more likely victim. */
+/* Score a locker for victim selection.  Higher = more likely victim.
+ * lr is NULL for a locker the manager does not know. */
 static int64_t
-__dd_score(xtc_lockmgr_t *m, struct dd_node *n)
+__dd_score(xtc_lockmgr_t *m, const struct locker_rec *lr)
 {
+	int held = 0, write_held = 0;
+	int64_t ctime = 0;
+
+	if (lr != NULL) {
+		ctime = lr->ctime_ns;
+		held = xtc_atomic_load_i32(&lr->n_held, xtc_mo_relaxed);
+		write_held =
+		    xtc_atomic_load_i32(&lr->n_write_held, xtc_mo_relaxed);
+	}
 	switch (m->opts.victim) {
-	case XTC_LOCK_VICTIM_OLDEST:    return -n->ctime;
-	case XTC_LOCK_VICTIM_YOUNGEST:  return  n->ctime;
-	case XTC_LOCK_VICTIM_MIN_LOCKS: return -n->n_held;
-	case XTC_LOCK_VICTIM_MAX_LOCKS: return  n->n_held;
-	case XTC_LOCK_VICTIM_MIN_WRITE: return -n->n_write_held;
-	case XTC_LOCK_VICTIM_MAX_WRITE: return  n->n_write_held;
-	case XTC_LOCK_VICTIM_EXPIRE:    return n->expired ? 1 : -1;
+	case XTC_LOCK_VICTIM_OLDEST:    return -ctime;
+	case XTC_LOCK_VICTIM_YOUNGEST:  return  ctime;
+	case XTC_LOCK_VICTIM_MIN_LOCKS: return -held;
+	case XTC_LOCK_VICTIM_MAX_LOCKS: return  held;
+	case XTC_LOCK_VICTIM_MIN_WRITE: return -write_held;
+	case XTC_LOCK_VICTIM_MAX_WRITE: return  write_held;
 	case XTC_LOCK_VICTIM_RANDOM:
 	case XTC_LOCK_VICTIM_DEFAULT:
 	default:
@@ -1377,163 +1560,221 @@ __dd_score(xtc_lockmgr_t *m, struct dd_node *n)
 	}
 }
 
+/*
+ * Ask opts.victim_pick_fn.  It gets locker IDs (the user-visible
+ * identifier), so it can decide in stable terms.  Returns 0 and the
+ * victim, or -1 on a bad pick or when memory ran out.
+ */
 static int
-__dd_pick_victim(xtc_lockmgr_t *m, struct dd_state *st,
-                 int cycle_in, const int *parent)
+__dd_pick_custom(xtc_lockmgr_t *m, struct lock_entry *last,
+    struct lock_entry *first, xtc_locker_t *victim)
 {
-	int u = cycle_in, victim = u;
-	int64_t best_score;
-	int seen_any = 0;
+	struct lock_entry *w;
+	uint64_t *cand = NULL;
+	int n = 1, pick;
 
-	/* Custom-picker mode: collect candidates around the cycle, then
-	 * delegate.  We pass locker IDs (the user-visible identifier) so
-	 * the callback can render decisions in stable terms, and keep each
-	 * one's node index so the pick maps back to the node. */
+	for (w = last; w != first; w = w->dd_parent)
+		n++;
+	if (__os_calloc((size_t)n, sizeof *cand, (void **)&cand) != XTC_OK)
+		return -1;
+	n = 0;
+	for (w = last; w != first; w = w->dd_parent)
+		cand[n++] = w->locker;
+	cand[n++] = first->locker;
+	pick = m->opts.victim_pick_fn(cand, n, m->opts.victim_pick_user);
+	if (pick >= 0 && pick < n)
+		*victim = cand[pick];
+	__os_free(cand);
+	return pick >= 0 && pick < n ? 0 : -1;
+}
+
+/* Choose the victim among the lockers of the cycle from last to first. */
+static xtc_locker_t
+__dd_pick_victim(xtc_lockmgr_t *m, struct lock_entry *last,
+    struct lock_entry *first)
+{
+	struct lock_entry *w;
+	xtc_locker_t victim = last->locker;
+	int64_t score, best = INT64_MIN;
+
 	if (m->opts.victim == XTC_LOCK_VICTIM_CUSTOM &&
-	    m->opts.victim_pick_fn != NULL) {
-		uint64_t cand[64];
-		int cand_node[64];
-		int n = 0;
-		u = cycle_in;
-		for (;;) {
-			if (n < (int)(sizeof cand / sizeof cand[0])) {
-				cand[n] = st->nodes[u].id;
-				cand_node[n] = u;
-				n++;
-			}
-			if (parent[u] < 0) break;
-			u = parent[u];
-			if (u == cycle_in) break;
-		}
-		if (n > 0) {
-			int pick = m->opts.victim_pick_fn(cand, n,
-			    m->opts.victim_pick_user);
-			if (pick >= 0 && pick < n)
-				return cand_node[pick];
-		}
-		/* Fall through to default scoring on empty / bad pick. */
-	}
+	    m->opts.victim_pick_fn != NULL &&
+	    __dd_pick_custom(m, last, first, &victim) == 0)
+		return victim;
 
-	best_score = __dd_score(m, &st->nodes[u]);
-	for (;;) {
-		int64_t s = __dd_score(m, &st->nodes[u]);
-		if (m->opts.victim == XTC_LOCK_VICTIM_EXPIRE) {
-			/* Only pick expired nodes; if none in the cycle,
-			 * fall through to default below. */
-			if (st->nodes[u].expired && (!seen_any || s > best_score))
-				{ victim = u; best_score = s; seen_any = 1; }
-		} else {
-			if (s > best_score) { victim = u; best_score = s; }
+	(void)__xtc_mtx_lock(&m->locker_lock);
+	for (w = last; w != NULL; w = w->dd_parent) {
+		score = __dd_score(m, __locker_find(m, w->locker));
+		if (score > best) {
+			best = score;
+			victim = w->locker;
 		}
-		if (parent[u] < 0) break;
-		u = parent[u];
-		if (u == cycle_in) break;
+		if (w == first && !XTC_DST_BUG(XTC_DST_BUG_VICTIM_PASTCYCLE))
+			break;
 	}
-	if (m->opts.victim == XTC_LOCK_VICTIM_EXPIRE && !seen_any)
-		return -1;       /* no expired victim; leave cycle alone */
+	(void)__xtc_mtx_unlock(&m->locker_lock);
 	return victim;
+}
+
+/* 1 if the locker's deadline (xtc_lockmgr_id_set_timeout) has passed. */
+static int
+__dd_expired(xtc_lockmgr_t *m, xtc_locker_t id, int64_t now)
+{
+	const struct locker_rec *lr;
+	int expired;
+
+	(void)__xtc_mtx_lock(&m->locker_lock);
+	lr = __locker_find(m, id);
+	expired = lr != NULL && lr->deadline_ns > 0 && now > lr->deadline_ns;
+	(void)__xtc_mtx_unlock(&m->locker_lock);
+	return expired;
+}
+
+/* Put w on the path of a search for expired waits, as number low. */
+static void
+__dd_enter_low(struct lock_entry *w, struct lock_entry *parent, uint32_t low)
+{
+	__dd_enter(w, parent);
+	w->dd_low = low;
+	w->dd_root = 1;
+}
+
+/* w leads to n: take n's number if it is lower. */
+static void
+__dd_take_low(struct lock_entry *w, const struct lock_entry *n)
+{
+	if (n->dd_low < w->dd_low) {
+		w->dd_low = n->dd_low;
+		w->dd_root = 0;
+	}
+}
+
+/*
+ * w leads nowhere else.  If it can reach a wait seen before it, set it
+ * aside on *aside, linked through dd_parent, which its caller has read.
+ * Otherwise w and the waits set aside since it was entered are all those
+ * that lead to each other, and if there is more than one, each is on a
+ * cycle: return one whose locker has expired, or NULL.
+ */
+static struct lock_entry *
+__dd_leave_low(xtc_lockmgr_t *m, struct lock_entry *w,
+    struct lock_entry **aside, int64_t now)
+{
+	struct lock_entry *n, *hit = NULL;
+
+	if (!w->dd_root) {
+		w->dd_parent = *aside;
+		*aside = w;
+		return NULL;
+	}
+	for (n = *aside; n != NULL && n->dd_low >= w->dd_low;
+	     n = n->dd_parent) {
+		if (hit == NULL && __dd_expired(m, n->locker, now))
+			hit = n;
+		n->dd_low = UINT32_MAX;
+	}
+	if (n != *aside && hit == NULL && __dd_expired(m, w->locker, now))
+		hit = w;
+	*aside = n;
+	w->dd_low = UINT32_MAX;
+	return hit;
+}
+
+/*
+ * Search from start for a wait that is on a cycle and whose locker has
+ * expired, or NULL.  It visits each wait once, however many are expired:
+ * Pearce's form of Tarjan's algorithm for strongly connected components,
+ * where a wait carries one number, the lowest of any wait it was found to
+ * reach, and UINT32_MAX once its component is known.
+ */
+static struct lock_entry *
+__dd_search_expired(xtc_lockmgr_t *m, struct lock_entry *start, int queue,
+    int64_t now)
+{
+	struct lock_entry *w = start, *n, *parent, *aside = NULL, *hit;
+	uint32_t next = 1;
+
+	__dd_enter_low(start, NULL, next++);
+	while (w != NULL) {
+		n = __dd_next(m, w, queue);
+		if (n != NULL && n->dd_state == DD_NEW) {
+			__dd_enter_low(n, w, next++);
+			w = n;
+		} else if (n != NULL) {
+			__dd_take_low(w, n);
+		} else {
+			parent = w->dd_parent;
+			hit = __dd_leave_low(m, w, &aside, now);
+			if (hit != NULL)
+				return hit;
+			if (parent != NULL)
+				__dd_take_low(parent, w);
+			w = parent;
+		}
+	}
+	return NULL;
+}
+
+/*
+ * Find a cycle and the locker to abort for it.  0 if there is no cycle,
+ * or, under XTC_LOCK_VICTIM_EXPIRE, none with an expired locker on it.
+ */
+static int
+__dd_find_victim(xtc_lockmgr_t *m, int queue, xtc_locker_t *victim)
+{
+	struct lock_entry *w, *last, *first;
+	int expire = m->opts.victim == XTC_LOCK_VICTIM_EXPIRE;
+	int64_t now = expire ? __lockmgr_now_ns() : 0;
+	int b;
+
+	__dd_reset(m);
+	for (b = 0; b < DD_BUCKETS; b++)
+		for (w = m->dd_waits[b]; w != NULL; w = w->dd_chain) {
+			if (w->dd_state != DD_NEW)
+				continue;
+			if (expire) {
+				last = __dd_search_expired(m, w, queue, now);
+				if (last != NULL) {
+					*victim = last->locker;
+					return 1;
+				}
+				continue;
+			}
+			last = __dd_search(m, w, queue, &first);
+			if (last != NULL) {
+				*victim = __dd_pick_victim(m, last, first);
+				return 1;
+			}
+		}
+	return 0;
 }
 
 int
 xtc_lockmgr_check_deadlocks(xtc_lockmgr_t *m, int *n_aborted)
 {
-	struct dd_state *st;
-	char *color;
-	int  *parent;
-	int  i, cycle_in, victim;
-	int  rc, n_killed = 0;
-	int64_t now = __lockmgr_now_ns();
+	xtc_locker_t victim;
+	int i, n_killed = 0;
 
 	if (m == NULL) return XTC_E_INVAL;
-	if ((rc = __os_calloc(1, sizeof *st, (void **)&st)) != XTC_OK) return rc;
-	if ((rc = __os_calloc(MAX_LOCKERS, 1, (void **)&color)) != XTC_OK) {
-		__os_free(st); return rc;
-	}
-	if ((rc = __os_calloc(MAX_LOCKERS, sizeof(int), (void **)&parent)) != XTC_OK) {
-		__os_free(color); __os_free(st); return rc;
-	}
+	for (i = 0; i < m->n_parts; i++)
+		(void)__xtc_mtx_lock(&m->parts[i].lock);
 
-	for (i = 0; i < m->n_parts; i++) {
-		struct lock_partition *p = &m->parts[i];
-		struct lock_obj *o;
-		(void)__xtc_mtx_lock(&p->lock);
-		for (o = p->table; o != NULL; o = o->next) {
-			struct lock_entry *w, *g;
-			for (w = o->waiting; w != NULL; w = w->next) {
-				struct locker_rec *wl;
-				int from;
-				(void)__xtc_mtx_lock(&m->locker_lock);
-				wl = __locker_find(m, w->locker);
-				(void)__xtc_mtx_unlock(&m->locker_lock);
-				from = __dd_node_idx(st, w->locker, wl, now);
-				for (g = o->granted; g != NULL; g = g->next) {
-					struct locker_rec *gl;
-					int to;
-					if (g->locker == w->locker) continue;
-					if (!__conflicts(m, g->mode, w->mode))
-						continue;
-					(void)__xtc_mtx_lock(&m->locker_lock);
-					gl = __locker_find(m, g->locker);
-					(void)__xtc_mtx_unlock(&m->locker_lock);
-					to = __dd_node_idx(st, g->locker, gl, now);
-					__dd_add_edge(st, from, to);
-				}
-			}
-		}
-	}
-
+	/* Each round aborts one locker's waits, so this ends. */
 	for (;;) {
-		memset(color, 0, MAX_LOCKERS);
-		for (i = 0; i < st->n_nodes; i++) parent[i] = -1;
-		cycle_in = -1;
-		for (i = 0; i < st->n_nodes; i++) {
-			if (color[i] == 0 && __dd_dfs(st, i, color, parent,
-			    &cycle_in)) break;
-		}
-		if (cycle_in < 0) break;
-		victim = __dd_pick_victim(m, st, cycle_in, parent);
-		if (victim < 0) {
-			/* EXPIRE policy with no expired victim -- break out. */
-			st->nodes[cycle_in].out_first = -1;
-			continue;
-		}
-		{
-			xtc_locker_t vid = st->nodes[victim].id;
-			int j;
-			for (j = 0; j < m->n_parts; j++) {
-				struct lock_obj *o, *no;
-				for (o = m->parts[j].table; o != NULL; o = no) {
-					struct lock_entry *e, *ne;
-					no = o->next;
-					for (e = o->waiting; e != NULL; e = ne) {
-						ne = e->next;
-						if (e->locker != vid) continue;
-						xtc_atomic_store_i32(
-						    &e->aborted, 1,
-						    xtc_mo_release);
-						__entry_wake(e);
-					}
-					for (e = o->granted; e != NULL; e = ne) {
-						ne = e->next;
-						if (e->locker == vid)
-							__release_entry_locked(m,
-							    &m->parts[j], o, e);
-					}
-				}
-			}
-			st->nodes[victim].out_first = -1;
-			n_killed++;
-			xtc_atomic_fetch_add_u64(&m->n_deadlocks_found, 1,
-			    xtc_mo_relaxed);
-		}
+		__dd_collect(m);
+		if (!__dd_find_victim(m, 0, &victim) &&
+		    (XTC_DST_BUG(XTC_DST_BUG_NOQUEUEEDGE) ||
+		        !__dd_find_victim(m, 1, &victim)))
+			break;
+		for (i = 0; i < m->n_parts; i++)
+			(void)__drop_locker_locked(m, &m->parts[i], victim);
+		n_killed++;
+		xtc_atomic_fetch_add_u64(&m->n_deadlocks_found, 1,
+		    xtc_mo_relaxed);
 	}
 
 	for (i = m->n_parts - 1; i >= 0; i--)
 		(void)__xtc_mtx_unlock(&m->parts[i].lock);
-
-	__os_free(parent);
-	__os_free(color);
-	__os_free(st);
 	if (n_aborted) *n_aborted = n_killed;
 	return XTC_OK;
 }

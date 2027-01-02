@@ -1079,4 +1079,40 @@
  */
 #define XTC_DST_BUG_LRLOCK_YIELD_LOCKED 300
 
+/*
+ * 301 UNSEENGRANT: xtc_lock_release_all frees a lock entry that was
+ * granted to a waiter which has not run since, as it frees one the
+ * locker owns.  The waiter then returns XTC_OK for a lock that another
+ * locker can take as well (test_sim_lockmgr: "a wait granted and then
+ * released for its locker returned the lock").
+ */
+#define XTC_DST_BUG_UNSEENGRANT 301
+
+/*
+ * 302 NOQUEUEEDGE: the deadlock detector follows a wait to the lockers
+ * that hold the lock and not to the waiter queued ahead of it, so a
+ * deadlock that closes through a queue is never found
+ * (test_sim_lockmgr: "a deadlock through the queue was not found").
+ */
+#define XTC_DST_BUG_NOQUEUEEDGE 302
+
+/*
+ * 303 VICTIM_PASTCYCLE: the detector picks its victim on the whole path
+ * of its search, which starts outside the cycle when a locker that only
+ * waits for the deadlocked ones was looked at first, so that bystander
+ * can lose its locks (test_sim_lockmgr: "the victim was not on the
+ * cycle").
+ */
+#define XTC_DST_BUG_VICTIM_PASTCYCLE 303
+
+/*
+ * 309 UPGRADE_DROPS_SECOND: an upgrade that waited keeps the lock it was
+ * granted and drops its locker's second newest lock on the object for the
+ * old one.  When another proc of the locker took a lock there after the
+ * grant, the second newest is the grant itself, so the upgrade returns
+ * XTC_OK and its locker holds only shared locks (test_sim_lockmgr: "an
+ * upgrade returned XTC_OK without the lock").
+ */
+#define XTC_DST_BUG_UPGRADE_DROPS_SECOND 309
+
 #endif /* XTC_DST_INJECT_H */
