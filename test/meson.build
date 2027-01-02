@@ -144,6 +144,7 @@ plain_tests = [
   ['m12/tail_dial9',                        'm12/test_tail_dial9.c'],
   ['tnt/tnt',                               'tnt/test_tnt.c'],
   ['tnt/tnt_zcopy',                         'tnt/test_tnt_zcopy.c'],
+  ['tnt/tnt_close',                         'tnt/test_tnt_close.c'],
   ['tnt/tnt_stop',                          'tnt/test_tnt_stop.c'],
 ]
 foreach spec : plain_tests
