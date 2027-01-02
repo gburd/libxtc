@@ -64,7 +64,7 @@ struct xtc_task {
 	 * compares against it; 0 means not yet recorded this quantum. */
 	int64_t      run_start_ns;
 	/* This task's last run took as long as the time bound between two
-	 * polls, so its next one may too (loop.c). */
+	 * polls, so its next one may too (loop.c, RAN_LONG). */
 	int          ran_long;
 	/* Pinned tasks run only on their home loop -- they go on the
 	 * owner-only FIFO, never the stealable deque.  Used for explicit
@@ -483,8 +483,8 @@ struct xtc_loop {
 	 * run queue never empties (busy-yielding fibers, e.g. a buffer
 	 * manager spinning on eviction), the loop would otherwise never
 	 * poll I/O and parked completions would starve.  The step polls,
-	 * without blocking, after IO_FAIRNESS_QUANTUM runs or about
-	 * IO_FAIRNESS_NS, whichever comes first (loop.c __poll_due).
+	 * without blocking, after IO_FAIRNESS_QUANTUM runs, and sooner when
+	 * they take long (loop.c __poll_late).
 	 *
 	 * poll_ns is when the last poll ended, and poll_look when the clock
 	 * was last read after a run.  Under the simulator both are on a clock

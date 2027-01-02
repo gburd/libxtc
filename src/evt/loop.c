@@ -1221,8 +1221,8 @@ static int __runq_nonempty(const xtc_loop_t *loop);
  * while an evictor is blocked on a flush completion) would therefore never
  * let the loop poll, starving the very I/O completion that would break the
  * spin.  So the step also polls, without blocking, after
- * IO_FAIRNESS_QUANTUM runs or about IO_FAIRNESS_NS, whichever comes first.
- * The count alone let 64 runs of 10 ms hold every completed write, ready
+ * IO_FAIRNESS_QUANTUM runs, and sooner when they take long (__poll_late):
+ * the count alone let 64 runs of 10 ms hold every completed write, ready
  * socket, and due timer of the loop for 0.64 s.
  *
  * Whether or not the run queue is empty right now: fibers that alternate
@@ -1234,6 +1234,10 @@ static int __runq_nonempty(const xtc_loop_t *loop);
  * a loop that reaches it pays nothing here.
  */
 enum { POLL_NOT_DUE, POLL_DUE_RUNS, POLL_DUE_TIME, POLL_DUE_LONG };
+
+/* xtc_task.ran_long: the task's last run took IO_FAIRNESS_NS or more, and
+ * it then parked or ended, or it yielded. */
+enum { RAN_LONG = 1, RAN_LONG_YIELDED };
 
 /* The virtual clock under the simulator, else 0. */
 static inline int64_t
@@ -1279,12 +1283,13 @@ __poll_late(xtc_loop_t *loop, xtc_task_t *t, int yielded, int due,
     int64_t now_ns, int64_t ran_ns)
 {
 	loop->poll_slow = IO_FAIRNESS_SLOW;
-	t->ran_long = ran_ns >= IO_FAIRNESS_NS;
+	if (ran_ns >= IO_FAIRNESS_NS)
+		t->ran_long = yielded ? RAN_LONG_YIELDED : RAN_LONG;
 #if XTC_DST_BUG(XTC_DST_BUG_POLL_PILES_UP)
 	loop->poll_turn = 0;   /* planted: whatever is still queued */
 	return POLL_DUE_LONG;
 #endif
-	if (t->ran_long && yielded)
+	if (t->ran_long == RAN_LONG_YIELDED)
 		return POLL_DUE_LONG;
 	if (loop->runs_since_poll < loop->poll_turn)
 		return due;
@@ -1410,13 +1415,17 @@ __poll_done(xtc_loop_t *loop, int64_t now_ns)
  * the step's own drain never runs, and behind a batch of events a
  * xtc_proc_sleep, recv timeout, or any deadline would wait for each.
  *
- * After a long run several batches are taken, because the next chance is a
- * whole long run away.  But while work from the last poll is still queued
- * (__poll_late) that turn goes on, and there is one batch if fewer tasks
- * than that wait, or none.
+ * After a long run that yielded (POLL_DUE_LONG) the next chance to take
+ * events may be a whole long run away.  If the fiber's run before that one
+ * was long and yielded too (again), it is taken for one that goes on
+ * computing: several batches are taken, or, while work from the last poll
+ * is still queued (__poll_late), one if fewer tasks than that wait.  After
+ * a first such run there is one batch, and none in the middle of a turn:
+ * where requests compute long and yield once, more would queue every
+ * connection in front of each timer and message.
  */
 static void
-__poll_fair(xtc_loop_t *loop, int due)
+__poll_fair(xtc_loop_t *loop, int due, int again)
 {
 	xtc_io_event_t evs[16];
 	const int max = (int)(sizeof evs / sizeof evs[0]);
@@ -1426,9 +1435,9 @@ __poll_fair(xtc_loop_t *loop, int due)
 	int64_t now = 0;
 
 	if (due == POLL_DUE_LONG)
-		left = over ? IO_FAIRNESS_BATCHES :
+		left = over ? (again ? IO_FAIRNESS_BATCHES : 1) :
 		    runs >= IO_FAIRNESS_QUANTUM ||
-		    __runq_len(loop) < (unsigned int)max;
+		    (again && __runq_len(loop) < (unsigned int)max);
 	if (due != POLL_DUE_RUNS)
 		(void)__xtc_inbox_drain(loop);
 	(void)__xtc_drain_due_timers(loop, &now);
@@ -1488,7 +1497,7 @@ __xtc_loop_step(xtc_loop_t *loop)
 #else
 	if ((t = __queue_pop(loop)) != NULL) {
 #endif
-		int verdict, poll_due;
+		int verdict, poll_due, again;
 		int64_t start_ns = 0, end_ns = 0, v0;
 		/* Buggify: under DST, DEFER this ready task one extra turn --
 		 * re-enqueue it and run a DIFFERENT ready task instead (the
@@ -1543,7 +1552,8 @@ __xtc_loop_step(xtc_loop_t *loop)
 		xtc_atomic_store_i32(&t->state, XTC_TS_RUNNING, xtc_mo_release);
 		XTC_PROBE_TASK_RUN_START((uintptr_t)t, (int)loop->id,
 		    t->sched_class);
-		if (t->ran_long) {
+		again = t->ran_long == RAN_LONG_YIELDED;
+		if (t->ran_long != 0) {
 			t->ran_long = 0;
 #if defined(XTC_IO_BACKEND_URING)
 			/* What was queued for the next poll would sit through
@@ -1692,7 +1702,7 @@ __xtc_loop_step(xtc_loop_t *loop)
 			 * runs, every time. */
 			if (poll_due >= POLL_DUE_TIME &&
 			    !XTC_DST_BUG(XTC_DST_BUG_POLL_AFTER_REQUEUE)) {
-				__poll_fair(loop, poll_due);
+				__poll_fair(loop, poll_due, again);
 				poll_due = POLL_NOT_DUE;
 			}
 			xtc_atomic_store_i32(&t->state, XTC_TS_SCHEDULED,
@@ -1777,7 +1787,7 @@ __xtc_loop_step(xtc_loop_t *loop)
 #endif
 
 		if (poll_due != POLL_NOT_DUE)
-			__poll_fair(loop, poll_due);
+			__poll_fair(loop, poll_due, again);
 #if defined(XTC_IO_BACKEND_URING)
 		else if (verdict == XTC_TASK_RESCHED ||
 		    (loop->runs_since_poll & (IO_SUBMIT_QUANTUM - 1u)) == 0)
