@@ -124,6 +124,11 @@ operation takes one such run and a 1 ms sleep up to 10 ms; beside four
 such fibers a file operation takes four runs.
 A process that makes many small file operations in a row pays that for
 each: fewer and larger ones are faster there.
+On io_uring a batch of N requests
+.Pq Xr xtc_aio 3
+counts as N events although it wakes one task, so beside a task that
+computes, other ready fds and completions can wait for up to N of its
+runs.
 .Pp
 While yields come fast the time is looked at after every eighth, so when
 runs turn from short to long the first such poll can come 9 runs late.
