@@ -85,7 +85,6 @@ uint64_t __os_rand_u64(void);
 void     __os_rand_seed(uint64_t seed);
 int      __os_env_get(const char *name, char *buf, size_t bufsize);
 int      __os_clock_host(int64_t *out);
-int      __os_clock_mono_coarse(int64_t *out);
 
 static int g_failures;
 
@@ -517,14 +516,6 @@ main(void)
 		(void)__os_clock_real(&ns);
 		after = xtc_sim_nondeterminism_count();
 		expect_trapped("real clock (__os_clock_real)", before, after);
-
-		/* No virtual clock is on here, so the coarse monotonic clock
-		 * would read the host's. */
-		before = xtc_sim_nondeterminism_count();
-		(void)__os_clock_mono_coarse(&ns);
-		after = xtc_sim_nondeterminism_count();
-		expect_trapped("coarse clock (__os_clock_mono_coarse)", before,
-		    after);
 	}
 
 	/*

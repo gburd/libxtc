@@ -232,8 +232,7 @@ in priority order:
    test_sim_determinism_guard.c asserts each one still fires, so this
    list cannot silently rot):
      - real/monotonic clock  -- src/os/os_time.c (__os_clock_mono's
-       and __os_clock_mono_coarse's non-virtualized fallbacks, and
-       __os_clock_real on BOTH the POSIX
+       non-virtualized fallbacks, and __os_clock_real on BOTH the POSIX
        and Windows branches; the WALL clock is never virtualized)
      - host clock            -- src/os/os_time.c (__os_clock_host, on
        the simulator's own thread only, POSIX and Windows).  It is the

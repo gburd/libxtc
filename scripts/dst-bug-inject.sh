@@ -127,9 +127,6 @@ write_cases() {
 		"200;test_sim_wait_fd_only;0;1;a wake stored before the park was lost" \
 		"201;test_sim_wait_fd_only;0;1;a park after a consumed wake returned at once" \
 		"51;test_sim_fd_ready;0;1;a waiter after the due time never saw the readiness" \
-		"310;test_sim_fd_ready;0;1;a compute fiber held (the fd|a timer)" \
-		"311;test_sim_fd_ready;0;1;a compute fiber held (the fd|a timer)" \
-		"313;test_sim_fd_ready;0;1;a busy loop held a (timer|message)" \
 		"192;test_sim_fdpass;0;8;leaked [0-9]+ descriptor" \
 		"193;test_sim_fdpass;0;8;leaked [0-9]+ descriptor" \
 		"194;test_sim_fdpass;0;8;case FULL did not hold" \
@@ -358,14 +355,6 @@ write_cases() {
 # 300 LRLOCK_YIELD_LOCKED lock_lr.c a writer waits for the readers with the
 #               thread's count of held locks raised -> no fiber yields
 #               holding an internal lock (the simulator's own check)
-# 310 POLL_RUNS_ONLY loop.c counts the runs between two fairness polls and
-#               not their time -> a ready fd and a due timer are served
-#               when the run they came due in ends, however long runs are
-# 311 POLL_AFTER_REQUEUE loop.c polls after it has queued the fiber whose
-#               long run just ended -> what the poll wakes runs before it
-# 313 POLL_UNYIELDED loop.c polls after every long run, not only after one
-#               that yielded -> on a loop that is merely busy a due timer, and
-#               a message and its reply, wait for about one poll's events
 # 220 SECT_NEWEST_PRE sim.c's sector crash model keeps a sector's NEWEST
 #               pre-image, not its first -> a sector written twice since
 #               its fsync reverts to the first unsynced write, bytes that

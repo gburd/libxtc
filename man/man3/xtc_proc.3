@@ -898,14 +898,6 @@ unwinds the fiber, and the park's scheduler resources
 are released before the unwind completes, so a killed waiter does not
 leave the fd registered.
 .Pp
-On a busy loop a wait can end with
-.Dv XTC_E_AGAIN
-.Pq its timeout
-although
-.Fa fd
-became ready in time, because due timers fire before ready fds are
-taken: try the operation once more before treating it as failed.
-.Pp
 A closed
 .Fa fd
 is a programming error and returns
