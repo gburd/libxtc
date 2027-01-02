@@ -65,6 +65,9 @@
 #include <wolfssl/ssl.h>
 #include <wolfssl/error-ssl.h>   /* SOCKET_ERROR_E, SOCKET_PEER_CLOSED_E */
 
+#define XTC_TLS_SESS_TAG "xtw1"   /* marks this backend's saved sessions */
+#include "tls_common.h"
+
 /* -------------------------------------------------------------------------
  * Internal struct definitions.
  * ----------------------------------------------------------------------- */
@@ -75,6 +78,7 @@ struct xtc_tls_ctx {
 	char            *alpn;   /* comma-joined protocol names; NULL if unset */
 	int              ticket_life;  /* session_tickets, seconds; 0 = off (2.5) */
 	int              has_cert;     /* cert_file AND key_file loaded */
+	unsigned char    trust[XTC_TLS_ID_LEN];   /* see tls_common.h */
 };
 
 
@@ -83,12 +87,10 @@ struct xtc_tls {
 	int             fd;
 	WOLFSSL        *ssl;
 	char           *hostname;   /* expected peer name; NULL = none */
-	int             hostname_applied;
+	struct xtc_tls_offer offer; /* a CLIENT's saved session */
 	int             wants_read;
 	int             wants_write;
 };
-
-#include "tls_common.h"   /* after struct xtc_tls: shared want-flag accessors */
 
 /* -------------------------------------------------------------------------
  * One-time library initialisation.
@@ -199,20 +201,6 @@ alpn_to_csv(const char *wire, char **out)
 }
 #endif /* HAVE_ALPN */
 
-/* -------------------------------------------------------------------------
- * Version mapping to wolfSSL's WOLFSSL_TLSV1_x enum.
- * ----------------------------------------------------------------------- */
-
-static int
-xtc_ver_to_wolfssl(int v, int *out)
-{
-	switch (v) {
-	case XTC_TLS_VER_12:  *out = WOLFSSL_TLSV1_2; return XTC_OK;
-	case XTC_TLS_VER_13:  *out = WOLFSSL_TLSV1_3; return XTC_OK;
-	default:              return XTC_E_INVAL;
-	}
-}
-
 /*
  * Resolve the effective peer-verification mode.  verify_peer_mode wins
  * when set; otherwise the legacy verify_peer int (non-zero = REQUIRE);
@@ -250,21 +238,27 @@ wolf_apply_resumption(struct xtc_tls_ctx *c, const xtc_tls_opts_t *opts)
 
 	if ((rc = xtc_tls_resumption_nosys(opts, 0, 1)) != XTC_OK)
 		return rc;
-	if (opts == NULL || opts->session_tickets == 0) {
-		/*
-		 * The default: no resumption.  wolfSSL does NOT need asking --
-		 * it keeps a session cache and resumes from it on its own
-		 * (measured with wolfSSL 5.7.2: a second connection through
-		 * one ctx reported reused with every knob at 0, where the
-		 * other backends did not).  So the hardening posture the other
-		 * four get for free has to be asked for here: turn the cache
-		 * off, and refuse to issue 1.3 tickets.
-		 */
+	/*
+	 * wolfSSL keeps ONE session cache for the whole process and resumes
+	 * from it without being asked, so a TLS 1.2 session ID a client got
+	 * from one server context resumed on any other, a context that
+	 * requires a client certificate included.  A server therefore never
+	 * uses it, tickets on or off: a ticket is sealed under its own
+	 * context's key and needs no cache.
+	 */
+	if (c->role == XTC_TLS_SERVER || opts == NULL ||
+	    opts->session_tickets == 0)
 		(void)wolfSSL_CTX_set_session_cache_mode(c->ctx,
 		    WOLFSSL_SESS_CACHE_OFF);
-#if defined(HAVE_SESSION_TICKET) && defined(WOLFSSL_TLS13)
-		if (c->role == XTC_TLS_SERVER)
+	if (opts == NULL || opts->session_tickets == 0) {
+		/* The default: no resumption, so no tickets either. */
+#if defined(HAVE_SESSION_TICKET)
+		if (c->role == XTC_TLS_SERVER) {
+			(void)wolfSSL_CTX_NoTicketTLSv12(c->ctx);
+#if defined(WOLFSSL_TLS13)
 			(void)wolfSSL_CTX_no_ticket_TLSv13(c->ctx);
+#endif
+		}
 #endif
 		return XTC_OK;
 	}
@@ -298,12 +292,14 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	struct xtc_tls_ctx    *c;
 	WOLFSSL_METHOD        *method;
 	xtc_tls_verify_mode_t  vm;
-	int                    rc;
+	int                    rc, vmin, vmax;
 
 	if (out == NULL)
 		return XTC_E_INVAL;
 	*out = NULL;
-	if ((rc = __xtc_tls_opts_in(&opts, &opts_full)) != XTC_OK)
+	if ((rc = __xtc_tls_opts_in(&opts, &opts_full)) != XTC_OK ||
+	    (rc = xtc_tls_crl_nosys(opts)) != XTC_OK ||
+	    (rc = xtc_tls_version_window(opts, &vmin, &vmax)) != XTC_OK)
 		return rc;
 
 	pthread_once(&s_init_once, wolfssl_global_init); /* XTC_BLOCKING_OK */
@@ -312,12 +308,21 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 		return rc;
 
 	c->role = role;
+	vm = resolve_verify(role, opts);
+	xtc_tls_trust_id(c->trust, vm, opts);
 
-	/* Negotiable TLS method: accepts TLS 1.2 and 1.3, narrowed below
-	 * by SetMinVersion when min_version is requested. */
-	method = (role == XTC_TLS_SERVER)
-	    ? wolfSSLv23_server_method()
-	    : wolfSSLv23_client_method();
+	/* wolfSSL has no call outside its OpenSSL-compat layer that lowers
+	 * the maximum, so a maximum of TLS 1.2 picks the 1.2-only method.
+	 * The v23 method negotiates up to 1.3, and down to 1.1 in a build
+	 * with old TLS, which is what the minimum set below is for. */
+	if (vmax == XTC_TLS_VER_12)
+		method = (role == XTC_TLS_SERVER)
+		    ? wolfTLSv1_2_server_method()
+		    : wolfTLSv1_2_client_method();
+	else
+		method = (role == XTC_TLS_SERVER)
+		    ? wolfSSLv23_server_method()
+		    : wolfSSLv23_client_method();
 	if (method == NULL) {
 		__os_free(c);
 		return XTC_E_INTERNAL;
@@ -327,6 +332,11 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	if (c->ctx == NULL) {
 		__os_free(c);
 		return XTC_E_NOMEM;
+	}
+	if (wolfSSL_CTX_SetMinVersion(c->ctx, vmin == XTC_TLS_VER_13
+	    ? WOLFSSL_TLSV1_3 : WOLFSSL_TLSV1_2) != WOLFSSL_SUCCESS) {
+		rc = XTC_E_INVAL;
+		goto fail;
 	}
 
 	if (opts == NULL)
@@ -350,19 +360,6 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 		}
 	}
 	c->has_cert = opts->cert_file != NULL && opts->key_file != NULL;
-
-	/* ---- Minimum TLS version ---- */
-	if (opts->min_version != 0) {
-		int wv;
-		if (xtc_ver_to_wolfssl(opts->min_version, &wv) != XTC_OK) {
-			rc = XTC_E_INVAL;
-			goto fail;
-		}
-		if (wolfSSL_CTX_SetMinVersion(c->ctx, wv) != WOLFSSL_SUCCESS) {
-			rc = XTC_E_INVAL;
-			goto fail;
-		}
-	}
 
 	/* ---- CA bundle ---- */
 	if (opts->ca_file != NULL) {
@@ -395,7 +392,6 @@ done:
 	 * (and rejects an invalid one); REQUIRE adds FAIL_IF_NO_PEER_CERT,
 	 * REQUEST accepts a client that sends none -- the OpenSSL meaning.
 	 */
-	vm = resolve_verify(role, opts);
 	if (vm == XTC_TLS_VERIFY_NONE) {
 		wolfSSL_CTX_set_verify(c->ctx, WOLFSSL_VERIFY_NONE, NULL);
 	} else {
@@ -418,6 +414,7 @@ done:
 
 	/* Session resumption (2.5, report 29.5).  Off unless asked; after
 	 * `done:` so a NULL opts lands here too. */
+	xtc_tls_trust_settle(c->trust, vm, opts);
 	if ((rc = wolf_apply_resumption(c, opts)) != XTC_OK)
 		goto fail;
 
@@ -599,7 +596,9 @@ xtc_tls_session_get(const xtc_tls_t *tls, void *buf, size_t buflen,
 	*out_len = 0;
 	if (tls->ssl == NULL || tls->ctx == NULL)
 		return XTC_E_INVAL;
-	if (tls->ctx->role != XTC_TLS_CLIENT)
+	/* The tag below says what was checked, so nothing before it was. */
+	if (tls->ctx->role != XTC_TLS_CLIENT ||
+	    !wolfSSL_is_init_finished(tls->ssl))
 		return XTC_E_NOTFOUND;
 	if ((sess = wolfSSL_get1_session(tls->ssl)) == NULL)
 		return XTC_E_NOTFOUND;
@@ -608,39 +607,61 @@ xtc_tls_session_get(const xtc_tls_t *tls, void *buf, size_t buflen,
 		wolfSSL_SESSION_free(sess);
 		return XTC_E_NOTFOUND;
 	}
-	*out_len = (size_t)n;
-	if ((size_t)n > buflen) {
+	*out_len = XTC_TLS_SESS_TAG_LEN + (size_t)n;
+	if (*out_len > buflen) {
 		wolfSSL_SESSION_free(sess);
 		return XTC_E_RANGE;
 	}
-	p = buf;
+	p = (unsigned char *)buf + XTC_TLS_SESS_TAG_LEN;
 	n = wolfSSL_i2d_SSL_SESSION(sess, &p);
 	wolfSSL_SESSION_free(sess);
 	if (n <= 0) {
 		*out_len = 0;
 		return XTC_E_NOTFOUND;
 	}
-	*out_len = (size_t)n;
+	*out_len = XTC_TLS_SESS_TAG_LEN + (size_t)n;
+	xtc_tls_offer_tag(&tls->offer, tls->ctx->trust, buf, *out_len);
 	return XTC_OK;
 }
 
 int
 xtc_tls_session_set(xtc_tls_t *tls, const void *session, size_t len)
 {
-	const unsigned char *p = session;
-	WOLFSSL_SESSION *sess;
-	int ok;
-
 	if (tls == NULL || session == NULL || len == 0 || len > INT_MAX)
 		return XTC_E_INVAL;
 	if (tls->ssl == NULL || tls->ctx == NULL ||
 	    tls->ctx->role != XTC_TLS_CLIENT)
 		return XTC_E_INVAL;
-	if ((sess = wolfSSL_d2i_SSL_SESSION(NULL, &p, (long)len)) == NULL)
-		return XTC_E_INVAL;
-	ok = wolfSSL_set_session(tls->ssl, sess) == WOLFSSL_SUCCESS;
-	wolfSSL_SESSION_free(sess);
-	return ok ? XTC_OK : XTC_E_INVAL;
+	return xtc_tls_offer_set(&tls->offer, session, len);
+}
+
+/* Start the handshake with the saved session, if this connection may use
+ * it (see struct xtc_tls_offer). */
+static void
+offer_session(struct xtc_tls *tls)
+{
+	const unsigned char *p;
+	WOLFSSL_SESSION *sess;
+	size_t len = 0;
+
+	p = xtc_tls_offer_take(&tls->offer, tls->ctx->trust, &len);
+	if (p != NULL && (sess = wolfSSL_d2i_SSL_SESSION(NULL, &p,
+	    (long)len)) != NULL) {
+#if defined(OPENSSL_ALL) || defined(WOLFSSL_NGINX) || defined(WOLFSSL_HAPROXY)
+		/*
+		 * Offer the ticket with an empty session ID (RFC 5077, 3.4).
+		 * With one in the hello, wolfSSL's TLS 1.2 client takes the
+		 * server to have resumed whenever the session holds a ticket,
+		 * and fails the handshake when the server could not open it
+		 * and ran a full one.
+		 */
+		(void)wolfSSL_SESSION_set1_id(sess, (const unsigned char *)"",
+		    0);
+#endif
+		(void)wolfSSL_set_session(tls->ssl, sess);
+		wolfSSL_SESSION_free(sess);
+	}
+	xtc_tls_offer_drop(&tls->offer);
 }
 
 /* SNI context-selection callback + custom transport + client SNI host:
@@ -667,7 +688,7 @@ xtc_tls_create_transport(xtc_tls_ctx_t *ctx,
 
 /*
  * Client SNI + RFC 6125 name check.  The name is recorded here and
- * applied at the first handshake step (apply_hostname), so a later
+ * applied when the handshake starts (begin_handshake), so a later
  * call can still replace or clear it: wolfSSL_UseSNI sends it in the
  * ClientHello and wolfSSL_check_domain_name makes the chain verify
  * match it against the certificate's SAN / CN.  Like OpenSSL, the name
@@ -686,7 +707,7 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 		return XTC_OK;   /* no-op on the server side */
 	if (tls->ssl == NULL)
 		return XTC_E_INVAL;
-	if (tls->hostname_applied)
+	if (tls->offer.started)
 		return XTC_E_INVAL;   /* must precede xtc_tls_handshake */
 	len = (name != NULL) ? strlen(name) : 0;
 	if (len > 0xffff)
@@ -701,6 +722,7 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 	if (tls->hostname != NULL)
 		__os_free(tls->hostname);
 	tls->hostname = copy;
+	xtc_tls_offer_name(&tls->offer, copy);
 	return XTC_OK;
 }
 
@@ -709,7 +731,6 @@ apply_hostname(struct xtc_tls *t)
 {
 	size_t len;
 
-	t->hostname_applied = 1;
 	if (t->hostname == NULL)
 		return XTC_OK;
 	len = strlen(t->hostname);
@@ -720,6 +741,25 @@ apply_hostname(struct xtc_tls *t)
 #endif
 	if (wolfSSL_check_domain_name(t->ssl, t->hostname) != WOLFSSL_SUCCESS)
 		return XTC_E_NOMEM;
+	return XTC_OK;
+}
+
+/*
+ * What must happen before the first wolfSSL call that can start the
+ * handshake, which is a read or a write as well as xtc_tls_handshake.
+ * After a failure the next call tries again, so the name is never left
+ * out.
+ */
+static int
+begin_handshake(struct xtc_tls *tls)
+{
+	int rc;
+
+	if (tls->offer.started)
+		return XTC_OK;
+	if ((rc = apply_hostname(tls)) != XTC_OK)
+		return rc;
+	offer_session(tls);
 	return XTC_OK;
 }
 
@@ -741,6 +781,7 @@ xtc_tls_destroy(xtc_tls_t *tls)
 		__os_free(tls->hostname);
 	if (tls->ssl != NULL)
 		wolfSSL_free(tls->ssl);
+	xtc_tls_offer_drop(&tls->offer);
 	__os_free(tls);
 }
 
@@ -760,9 +801,8 @@ xtc_tls_handshake(xtc_tls_t *tls)
 	if (tls->ssl == NULL)
 		return XTC_E_INTERNAL;   /* a server with no certificate */
 
-	if (!tls->hostname_applied && (rc = apply_hostname(tls)) != XTC_OK)
+	if ((rc = begin_handshake(tls)) != XTC_OK)
 		return rc;
-
 	tls_err_clear();
 	rc = wolfSSL_negotiate(tls->ssl);
 	if (rc == WOLFSSL_SUCCESS)
@@ -790,6 +830,8 @@ xtc_tls_read(xtc_tls_t *tls, void *buf, size_t buflen, size_t *out_n)
 	if (tls->ssl == NULL)
 		return XTC_E_INTERNAL;
 
+	if ((rc = begin_handshake(tls)) != XTC_OK)
+		return rc;
 	tls_err_clear();
 	rc = wolfSSL_read(tls->ssl, buf, (int)buflen);
 	if (rc > 0) {
@@ -820,6 +862,8 @@ xtc_tls_write(xtc_tls_t *tls, const void *buf, size_t buflen, size_t *out_n)
 	if (tls->ssl == NULL)
 		return XTC_E_INTERNAL;
 
+	if ((rc = begin_handshake(tls)) != XTC_OK)
+		return rc;
 	tls_err_clear();
 	rc = wolfSSL_write(tls->ssl, buf, (int)buflen);
 	if (rc > 0) {

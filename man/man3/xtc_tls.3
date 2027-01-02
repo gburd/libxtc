@@ -137,6 +137,10 @@ follow the same pattern: return
 on progress,
 .Dv XTC_E_AGAIN
 when the fd needs more poll iterations.
+Complete the handshake first: on an unfinished one GnuTLS and SChannel
+fail these calls, and the other backends run it from them, with the same
+checks as
+.Fn xtc_tls_handshake .
 .Pp
 .Fn xtc_tls_shutdown
 performs the bidirectional close-notify dance; same WANT_*
@@ -344,16 +348,66 @@ on every backend and both roles.
 .Dv XTC_TLS_VER_12
 or
 .Dv XTC_TLS_VER_13 .
+A
+.Va min_version
+of 0 is TLS 1.2, except on OpenSSL, where it is the library's own
+default, which a system's
+.Pa openssl.cnf
+can set.
+A
+.Va max_version
+of 0 is the newest version the backend has.
+Another value is
+.Dv XTC_E_INVAL ;
+OpenSSL also takes the other versions it knows.
+GnuTLS and wolfSSL accepted versions below the minimum, and wolfSSL
+ignored
+.Va max_version ,
+until 2.9.2.
+A GnuTLS older than 3.6.3 still accepts TLS 1.0 and 1.1, whatever
+.Va min_version
+is, and there a
+.Va max_version
+of TLS 1.2 makes
+.Fn xtc_tls_create
+fail: libxtc needs a newer GnuTLS to do better.
 .It Va cipher_list , ciphersuites_13 , groups
 TLS 1.2 cipher list, TLS 1.3 ciphersuites, and key-exchange groups.
+OpenSSL backend only: the others ignore them, and BoringSSL ignores
+.Va ciphersuites_13
+and
+.Va groups .
 .It Va crl_file , crl_dir
 CRL file / hashed directory; either enables full-chain revocation checking.
+OpenSSL backend only: on the others
+.Fn xtc_tls_ctx_create
+returns
+.Dv XTC_E_NOSYS .
+Through 2.9.1 they ignored it.
+A resumed handshake shows no certificate and checks no CRL.
+So a client that saved a session before its certificate was revoked is
+let in with that session until the session expires
+.Pq Va session_tickets ,
+or until the context is replaced by one made after the revocation was
+in place.
+That holds for
+.Va crl_dir
+too, although OpenSSL reads the directory again for each full handshake.
+.Fn xtc_tls_ctx_create
+reads every file in
+.Va crl_dir ,
+whether or not resumption is on, and blocks its thread meanwhile: about
+0.1 s for 10,000 files of 1 kB, and 5 s for 1,000 files of 1 MB.
 .It Va prefer_server_ciphers
 Honor the server's cipher order over the client's.
+wolfSSL always does.
+GnuTLS, SChannel, and mbedTLS at TLS 1.3 ignore it.
 .It Va passphrase_cb , passphrase_userdata
 Supply the passphrase for an encrypted
 .Va key_file
 without an interactive prompt.
+OpenSSL backend only: the others cannot load an encrypted key, and ignore
+the callback.
 .It Va session_tickets
 Ticket lifetime in seconds; 0 (the default) keeps resumption off.
 See
@@ -402,9 +456,56 @@ caller that stores them protects them as it would a credential.
 With TLS 1.3 the server may send its ticket just after the handshake
 completes, so fetch the session after the first read rather than
 immediately.
+.Pp
+A resumed handshake shows no certificate, so nothing in it checks the
+server again.
+A client therefore offers a saved session only if it was saved under the
+checks the new connection would make: the same
+.Fn xtc_tls_set_hostname
+name, and a context with the same
+.Va verify_peer_mode ,
+.Va ca_file ,
+CRL settings,
+.Va cert_file ,
+.Va cipher_list ,
+.Va ciphersuites_13 ,
+and
+.Va groups .
+Otherwise
+.Fn xtc_tls_session_set
+still returns
+.Dv XTC_OK
+and the handshake is a full one.
+The platform trust store, used when
+.Va ca_file
+is
+.Dv NULL ,
+and the TLS library's own configuration file are not compared.
+Bytes that
+.Fn xtc_tls_session_get
+did not write on this backend, or that were cut short or damaged since,
+are
+.Dv XTC_E_INVAL ,
+and so is a session saved by 2.9.1 or earlier.
+.Pp
 Whether a given handshake resumed is
 .Fn xtc_tls_session_reused ,
 which a caller should check rather than assume.
+.Pp
+A ticket is good for
+.Va session_tickets
+seconds.
+Servers that share ticket keys should set the same number: OpenSSL goes
+by the server that issued the ticket, mbedTLS by the one it comes back
+to, and GnuTLS servers with different numbers do not resume each other.
+A connection that resumes may get a new ticket.
+On OpenSSL and GnuTLS, and on mbedTLS at TLS 1.2, that one still ends
+with the first, so the client shows its certificate again at least that
+often.
+On wolfSSL, and on mbedTLS at TLS 1.3, it starts a new lifetime: a client
+that comes back in time, each time, is never checked again, although its
+certificate has expired or been revoked.
+A server that must check again makes a new context with new ticket keys.
 .Pp
 .Fn xtc_tls_ctx_set_ticket_keys "ctx" "keys" "len"
 loads the keys a server encrypts and decrypts tickets with.
@@ -435,6 +536,26 @@ Loading the same keys into several server processes behind one address
 is how they resume each other's tickets.
 Without that, each process generates its own key and a client that lands
 on a different process cannot resume.
+The processes must also have the same verify mode,
+.Va cert_file ,
+.Va ca_file ,
+CRL settings,
+.Va cipher_list ,
+.Va ciphersuites_13 ,
+and
+.Va groups .
+What counts is what the files, and the files in
+.Va crl_dir ,
+held when the context was made, not their paths.
+A context with a
+.Va crl_dir
+that cannot be read, or that has anything but readable files in it,
+resumes only its own sessions.
+A server resumes only a session from a context that would have made the
+same checks, so a client that proved nothing to one listener cannot use
+its session to skip the client certificate another one requires.
+A client that offers such a session gets a full handshake, as it does
+once after a certificate or a CA file is replaced.
 .Ss Security
 A ticket key encrypts session state that the client holds and replays,
 so it is as sensitive as the private key for the sessions it covers:
@@ -511,6 +632,9 @@ is
 .Dv XTC_E_NOSYS :
 two wolfSSL servers cannot be made to resume each other's tickets
 through this API.
+wolfSSL's own session cache is shared by every context in the process,
+so a server context does not use it, and a TLS 1.2 client that takes no
+tickets does not resume.
 .Va session_cache_size
 is
 .Dv XTC_E_NOSYS .
@@ -536,12 +660,36 @@ callback fires with the requested
 (or NULL if the client sent none) and may return a DIFFERENT,
 pre-created server
 .Vt xtc_tls_ctx_t
-whose certificate, key, CA, and verify mode are used for the rest of
-that handshake -- the multi-tenant / multi-host TLS case (mirrors
+for the rest of that handshake: the multi-tenant / multi-host TLS case
+(mirrors
 OpenSSL's
 .Fn SSL_CTX_set_client_hello_cb
 plus
 .Fn SSL_set_SSL_CTX ) .
+The returned context decides the certificate and key, the CA and verify
+mode, the CRLs,
+.Va cipher_list
+and
+.Va ciphersuites_13 ,
+and the ALPN list.
+Its
+.Va min_version
+and
+.Va max_version
+apply where they are stricter than the listener's; through 2.9.1
+they were ignored.
+.Va groups ,
+the session cache, and the lifetime of a ticket stay the listener's.
+To resume with tickets, set
+.Va session_tickets
+on both contexts.
+.Fn xtc_tls_ctx_set_ticket_keys
+needs both as well, and then the returned context's keys are used.
+With keys on the listener only, a client of the returned context gets no
+ticket; with keys on the returned context only, its tickets are sealed
+with a key that no other process has.
+A session made through a swap resumes only behind a listener and a
+context with the same settings as those two.
 Returning NULL keeps the current context.  Registering on a client
 context, or on a backend that cannot swap mid-handshake, returns
 .Dv XTC_E_NOSYS .
@@ -556,6 +704,10 @@ to a trusted CA but is issued for a different host fails the handshake.
 The name is enforced only when the context verifies peers.  A NULL or
 empty name clears it (chain-only verification); it is a no-op on a
 server connection.
+Once the handshake has started it is
+.Dv XTC_E_INVAL ,
+with a name or without; through 2.9.1 only wolfSSL and SChannel
+refused it, and elsewhere the new name could decide the handshake.
 BoringSSL cannot remove a name once set: there, clearing a connection
 that already has one returns
 .Dv XTC_E_NOSYS

@@ -44,7 +44,7 @@
  *	  struct xtc_tls_ctx {
  *	      xtc_tls_role_t                       role;
  *	      gnutls_certificate_credentials_t     cred;
- *	      char                                *priority;  // or NULL
+ *	      const char                          *priority;
  *	      gnutls_datum_t                      *alpn;       // or NULL
  *	      unsigned int                         alpn_count;
  *	      xtc_tls_verify_mode_t                verify;
@@ -54,7 +54,6 @@
  *	      xtc_tls_ctx_t   *ctx;
  *	      int              fd;
  *	      gnutls_session_t session;
- *	      int              handshake_done;
  *	      int              wants_read;
  *	      int              wants_write;
  *	  };
@@ -79,6 +78,9 @@
 #include <gnutls/gnutls.h>
 #include <gnutls/x509.h>
 
+#define XTC_TLS_SESS_TAG "xtg1"   /* marks this backend's saved sessions */
+#include "tls_common.h"
+
 /* -------------------------------------------------------------------------
  * Internal struct definitions.
  * ----------------------------------------------------------------------- */
@@ -86,10 +88,11 @@
 struct xtc_tls_ctx {
 	xtc_tls_role_t                    role;
 	gnutls_certificate_credentials_t  cred;
-	char                             *priority;     /* NULL = default */
+	const char                       *priority;     /* version_priority */
 	gnutls_datum_t                   *alpn;         /* NULL if unset */
 	unsigned int                      alpn_count;
 	xtc_tls_verify_mode_t             verify;       /* resolved; never DEFAULT */
+	unsigned char                     trust[XTC_TLS_ID_LEN]; /* tls_common.h */
 	/*
 	 * Session resumption (2.5).  GnuTLS arms tickets per SESSION, not
 	 * per credentials object, so the ctx holds what xtc_tls_create
@@ -108,13 +111,12 @@ struct xtc_tls {
 	xtc_tls_ctx_t    *ctx;
 	int               fd;
 	gnutls_session_t  session;
-	int               handshake_done;
 	char             *hostname;      /* expected peer name; NULL = none */
+	struct xtc_tls_offer offer;      /* a CLIENT's saved session */
+	int               handshake_done;   /* ... and the peer verified */
 	int               wants_read;
 	int               wants_write;
 };
-
-#include "tls_common.h"   /* after struct xtc_tls: shared want-flag accessors */
 
 /* -------------------------------------------------------------------------
  * One-time library initialisation.  GnuTLS 3.3+ auto-initialises via a
@@ -158,42 +160,93 @@ map_again(struct xtc_tls *t, int rc)
 }
 
 /* -------------------------------------------------------------------------
- * Build a GnuTLS priority string from min/max version.  Returns XTC_OK
- * and sets *out (malloc'd, free with __os_free) or NULL when the
- * defaults suffice.
+ * The priority string for a version window (see xtc_tls_version_window).
+ * GnuTLS's own defaults still accept TLS 1.0 and 1.1, so those are always
+ * removed.  Removing versions, rather than naming a whole priority
+ * string, keeps whatever the system's GnuTLS policy has already taken out.
  * ----------------------------------------------------------------------- */
 
+#if GNUTLS_VERSION_NUMBER >= 0x030603   /* gnutls_set_default_priority_append */
+#define SYSTEM_PRIO "@SYSTEM"
+#define VERS_FLOOR  SYSTEM_PRIO ":-VERS-TLS1.0:-VERS-TLS1.1"
+
+/*
+ * Whether GnuTLS's default priority is the one named SYSTEM.  It is under
+ * a policy file in allowlist mode, and gnutls_set_default_priority_append
+ * then starts from the built-in default instead, which drops the policy
+ * (GnuTLS 3.8.9).  A file can also define SYSTEM without making it the
+ * default, so compare what the two allow.
+ */
 static int
-build_priority(int min_version, int max_version, char **out)
+default_is_system(void)
 {
-	char  buf[128];
-	int   n;
-	char *copy;
-	int   rc;
+	static int (*const list[])(gnutls_priority_t, const unsigned int **) = {
+		gnutls_priority_cipher_list, gnutls_priority_mac_list,
+		gnutls_priority_kx_list, gnutls_priority_group_list,
+		gnutls_priority_sign_list, gnutls_priority_protocol_list
+	};
+	gnutls_priority_t def, sys;
+	const unsigned int *a, *b;
+	size_t i;
+	int n, same;
 
-	*out = NULL;
-	if (min_version == 0 && max_version == 0)
-		return XTC_OK;   /* use library default priority */
-
-	/*
-	 * Start from NORMAL and disable the versions outside the range.
-	 * GnuTLS priority tokens: -VERS-TLS1.2 / -VERS-TLS1.3 remove a
-	 * version; we keep only what the [min,max] window allows.
-	 */
-	n = snprintf(buf, sizeof(buf), "NORMAL");
-	if (min_version == XTC_TLS_VER_13)
-		n += snprintf(buf + n, sizeof(buf) - (size_t)n, ":-VERS-TLS1.2");
-	if (max_version == XTC_TLS_VER_12)
-		n += snprintf(buf + n, sizeof(buf) - (size_t)n, ":-VERS-TLS1.3");
-	if (n < 0 || (size_t)n >= sizeof(buf))
-		return XTC_E_INVAL;
-
-	if ((rc = __os_malloc((size_t)n + 1, (void **)&copy)) != XTC_OK)
-		return rc;
-	memcpy(copy, buf, (size_t)n + 1);
-	*out = copy;
-	return XTC_OK;
+	if (gnutls_priority_init(&def, NULL, NULL) != GNUTLS_E_SUCCESS)
+		return 0;
+	same = gnutls_priority_init(&sys, SYSTEM_PRIO, NULL) ==
+	    GNUTLS_E_SUCCESS;
+	if (same) {
+		for (i = 0; same && i < sizeof list / sizeof list[0]; i++) {
+			n = list[i](def, &a);
+			same = n == list[i](sys, &b) && (n <= 0 ||
+			    memcmp(a, b, (size_t)n * sizeof *a) == 0);
+		}
+		gnutls_priority_deinit(sys);
+	}
+	gnutls_priority_deinit(def);
+	return same;
 }
+
+/* A whole priority string, which begins with '@', or what to append to
+ * the default one, which begins with ':'.  0 is no limit. */
+static const char *
+version_priority(int min_version, int max_version)
+{
+	const char *p = VERS_FLOOR;
+
+	if (min_version == XTC_TLS_VER_13)
+		p = VERS_FLOOR ":-VERS-TLS1.2";
+	else if (max_version == XTC_TLS_VER_12)
+		p = VERS_FLOOR ":-VERS-TLS1.3";
+	return default_is_system() ? p : p + sizeof SYSTEM_PRIO - 1;
+}
+
+static int
+set_priority(gnutls_session_t s, const char *p)
+{
+	return p[0] == '@' ? gnutls_priority_set_direct(s, p, NULL)
+	                   : gnutls_set_default_priority_append(s, p + 1, NULL, 0);
+}
+#else
+/* An older GnuTLS cannot append to its default priority.  Requiring a newer
+ * one is not for a patch release, so there the priorities stay as they were
+ * through 2.9.1, and TLS 1.0 and 1.1 stay on.  NULL is the default. */
+static const char *
+version_priority(int min_version, int max_version)
+{
+	if (min_version == XTC_TLS_VER_13)
+		return "NORMAL:-VERS-TLS1.2";
+	if (max_version == XTC_TLS_VER_12)
+		return "NORMAL:-VERS-TLS1.3";
+	return min_version == 0 && max_version == 0 ? NULL : "NORMAL";
+}
+
+static int
+set_priority(gnutls_session_t s, const char *p)
+{
+	return p != NULL ? gnutls_priority_set_direct(s, p, NULL)
+	                 : gnutls_set_default_priority(s);
+}
+#endif
 
 /* -------------------------------------------------------------------------
  * ALPN wire form -> array of gnutls_datum_t (name pointers reference a
@@ -295,12 +348,14 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 {
 	xtc_tls_opts_t        opts_full;
 	struct xtc_tls_ctx *c;
-	int                 rc;
+	int                 rc, vmin, vmax;
 
 	if (out == NULL)
 		return XTC_E_INVAL;
 	*out = NULL;
-	if ((rc = __xtc_tls_opts_in(&opts, &opts_full)) != XTC_OK)
+	if ((rc = __xtc_tls_opts_in(&opts, &opts_full)) != XTC_OK ||
+	    (rc = xtc_tls_crl_nosys(opts)) != XTC_OK ||
+	    (rc = xtc_tls_version_window(opts, &vmin, &vmax)) != XTC_OK)
 		return rc;
 
 	pthread_once(&s_init_once, gnutls_global_setup); /* XTC_BLOCKING_OK */
@@ -310,6 +365,9 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 
 	c->role   = role;
 	c->verify = resolve_verify(role, opts);
+	xtc_tls_trust_id(c->trust, c->verify, opts);
+	c->priority = opts == NULL ? version_priority(0, 0)
+	    : version_priority(opts->min_version, opts->max_version);
 	(void)pthread_mutex_init(&c->ticket_lock, NULL);
 	/*
 	 * Session resumption (2.5, report 29.5).  GnuTLS has tickets (armed
@@ -371,11 +429,6 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 		}
 	}
 
-	/* ---- Priority string from min/max version ---- */
-	if ((rc = build_priority(opts->min_version, opts->max_version,
-	                         &c->priority)) != XTC_OK)
-		goto fail;
-
 	/* ---- ALPN ---- */
 	if (opts->alpn_protos != NULL && opts->alpn_protos[0] != '\0') {
 		if ((rc = alpn_decode(opts->alpn_protos, &c->alpn,
@@ -384,14 +437,13 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	}
 
 done:
+	xtc_tls_trust_settle(c->trust, c->verify, opts);
 	*out = c;
 	return XTC_OK;
 
 fail:
 	if (c->cred != NULL)
 		gnutls_certificate_free_credentials(c->cred);
-	if (c->priority != NULL)
-		__os_free(c->priority);
 	alpn_free(c->alpn, c->alpn_count);
 	(void)pthread_mutex_destroy(&c->ticket_lock);
 	__os_free(c);
@@ -404,8 +456,6 @@ xtc_tls_ctx_destroy(xtc_tls_ctx_t *ctx)
 	if (ctx == NULL)
 		return;
 	alpn_free(ctx->alpn, ctx->alpn_count);
-	if (ctx->priority != NULL)
-		__os_free(ctx->priority);
 	if (ctx->ticket_key.data != NULL)
 		gnutls_free(ctx->ticket_key.data);
 	(void)pthread_mutex_destroy(&ctx->ticket_lock);
@@ -437,10 +487,9 @@ xtc_tls_ctx_destroy(xtc_tls_ctx_t *ctx)
  * measured on Debian 13), not this API's 80-byte name-plus-two-keys
  * unit, and gnutls_session_ticket_enable_server rejects a datum of any
  * other size: handing it 80 bytes made every handshake fail with
- * XTC_E_INTERNAL.  So ask the library rather than assume, and cap what
- * we can satisfy at the 64 key bytes a caller's unit carries.
+ * XTC_E_INTERNAL.  So ask the library rather than assume; what can be
+ * satisfied is capped at XTC_TLS_SEAL_LEN.
  */
-#define GNUTLS_TICKET_KEY_MAX  64
 
 static unsigned int
 gnutls_ticket_key_size(void)
@@ -477,6 +526,7 @@ gnutls_ticket_key_ready(xtc_tls_ctx_t *ctx)
 int
 xtc_tls_ctx_set_ticket_keys(xtc_tls_ctx_t *ctx, const void *keys, size_t len)
 {
+	unsigned char seal[XTC_TLS_SEAL_LEN];
 	gnutls_datum_t k;
 	unsigned int need;
 	void *copy;
@@ -500,20 +550,24 @@ xtc_tls_ctx_set_ticket_keys(xtc_tls_ctx_t *ctx, const void *keys, size_t len)
 	if (len != XTC_TLS_TICKET_KEY_LEN)
 		return XTC_E_NOSYS;
 	/*
-	 * Present exactly as many bytes as GnuTLS wants, taken from the key
-	 * material of the caller's unit: the 64 bytes after the 16-byte key
-	 * name, which are this API's encryption and MAC keys.  Two processes
-	 * given the same 80 bytes derive the same GnuTLS key, which is what
-	 * the shared-key case needs.  A GnuTLS that wanted more key than the
-	 * unit carries could not be served deterministically, so say so.
+	 * Present exactly as many bytes as GnuTLS wants, derived from the
+	 * caller's unit and the context's trust id.  Two processes with the
+	 * same unit and the same settings derive the same GnuTLS key, which
+	 * is what the shared-key case needs.  GnuTLS would resume a ticket
+	 * from a context with other settings and then fail the handshake, for
+	 * want of the certificate; under a different key it is unknown, and
+	 * the client gets a full handshake.  A GnuTLS that wanted more key
+	 * than is derived could not be served, so say so.
 	 */
 	if ((need = gnutls_ticket_key_size()) == 0)
 		return XTC_E_INTERNAL;
-	if (need > GNUTLS_TICKET_KEY_MAX)
+	if (need > sizeof seal)
 		return XTC_E_NOSYS;
 	if ((copy = gnutls_malloc(need)) == NULL)
 		return XTC_E_NOMEM;
-	memcpy(copy, (const unsigned char *)keys + 16, need);
+	xtc_tls_seal_key(ctx->trust, keys, seal);
+	memcpy(copy, seal, need);
+	xtc_tls_wipe(seal, sizeof seal);
 	k.data = copy;
 	k.size = need;
 	(void)__xtc_mtx_lock(&ctx->ticket_lock);
@@ -549,17 +603,19 @@ xtc_tls_session_get(const xtc_tls_t *tls, void *buf, size_t buflen,
 	*out_len = 0;
 	if (tls->session == NULL || tls->ctx == NULL)
 		return XTC_E_INVAL;
-	if (tls->ctx->role != XTC_TLS_CLIENT)
+	/* The tag below says what was checked, so nothing before it was. */
+	if (tls->ctx->role != XTC_TLS_CLIENT || !tls->handshake_done)
 		return XTC_E_NOTFOUND;
 	if (gnutls_session_get_data2(tls->session, &d) != GNUTLS_E_SUCCESS)
 		return XTC_E_NOTFOUND;
-	*out_len = d.size;
-	if (d.size > buflen) {
+	*out_len = XTC_TLS_SESS_TAG_LEN + (size_t)d.size;
+	if (*out_len > buflen) {
 		gnutls_free(d.data);
 		return XTC_E_RANGE;
 	}
-	memcpy(buf, d.data, d.size);
+	memcpy((unsigned char *)buf + XTC_TLS_SESS_TAG_LEN, d.data, d.size);
 	gnutls_free(d.data);
+	xtc_tls_offer_tag(&tls->offer, tls->ctx->trust, buf, *out_len);
 	return XTC_OK;
 }
 
@@ -569,12 +625,23 @@ xtc_tls_session_set(xtc_tls_t *tls, const void *session, size_t len)
 	if (tls == NULL || session == NULL || len == 0)
 		return XTC_E_INVAL;
 	if (tls->session == NULL || tls->ctx == NULL ||
-	    tls->ctx->role != XTC_TLS_CLIENT || tls->handshake_done)
+	    tls->ctx->role != XTC_TLS_CLIENT)
 		return XTC_E_INVAL;
-	if (gnutls_session_set_data(tls->session, session, len) !=
-	    GNUTLS_E_SUCCESS)
-		return XTC_E_INVAL;
-	return XTC_OK;
+	return xtc_tls_offer_set(&tls->offer, session, len);
+}
+
+/* Start the handshake with the saved session, if this connection may use
+ * it (see struct xtc_tls_offer). */
+static void
+offer_session(struct xtc_tls *tls)
+{
+	const unsigned char *p;
+	size_t len = 0;
+
+	p = xtc_tls_offer_take(&tls->offer, tls->ctx->trust, &len);
+	if (p != NULL)
+		(void)gnutls_session_set_data(tls->session, p, len);
+	xtc_tls_offer_drop(&tls->offer);
 }
 
 /* -------------------------------------------------------------------------
@@ -598,7 +665,6 @@ xtc_tls_create(xtc_tls_ctx_t *ctx, int fd, xtc_tls_t **out)
 
 	t->ctx            = ctx;
 	t->fd             = fd;
-	t->handshake_done = 0;
 	xtc_tls_clear_wants(t);
 
 	/* GNUTLS_NO_SIGNAL: send with MSG_NOSIGNAL, so a write to a peer
@@ -615,12 +681,7 @@ xtc_tls_create(xtc_tls_ctx_t *ctx, int fd, xtc_tls_t **out)
 		return XTC_E_INTERNAL;
 	}
 
-	/* Priority: explicit window or library default. */
-	if (ctx->priority != NULL)
-		rc = gnutls_priority_set_direct(t->session, ctx->priority,
-		                                NULL);
-	else
-		rc = gnutls_set_default_priority(t->session);
+	rc = set_priority(t->session, ctx->priority);
 	if (rc != GNUTLS_E_SUCCESS)
 		goto fail;
 
@@ -734,6 +795,8 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 		return XTC_E_INVAL;
 	if (tls->ctx->role != XTC_TLS_CLIENT)
 		return XTC_OK;   /* no-op on the server side */
+	if (tls->offer.started)
+		return XTC_E_INVAL;   /* must precede xtc_tls_handshake */
 	len = (name != NULL) ? strlen(name) : 0;
 	if (len != 0) {
 		if (len > SIZE_MAX - 1)          /* len + 1 below must not wrap */
@@ -757,6 +820,7 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 	if (tls->hostname != NULL)
 		__os_free(tls->hostname);
 	tls->hostname = copy;
+	xtc_tls_offer_name(&tls->offer, copy);
 	return XTC_OK;
 }
 
@@ -777,6 +841,7 @@ xtc_tls_destroy(xtc_tls_t *tls)
 	if (tls->hostname != NULL)
 		__os_free(tls->hostname);
 	gnutls_deinit(tls->session);
+	xtc_tls_offer_drop(&tls->offer);
 	__os_free(tls);
 }
 
@@ -794,9 +859,10 @@ xtc_tls_handshake(xtc_tls_t *tls)
 
 	xtc_tls_clear_wants(tls);
 
+	if (!tls->offer.started)
+		offer_session(tls);
 	rc = gnutls_handshake(tls->session);
 	if (rc == GNUTLS_E_SUCCESS) {
-		tls->handshake_done = 1;
 		/*
 		 * GnuTLS does not fail the handshake on a bad peer cert by
 		 * default; verify explicitly when requested and map a bad
@@ -822,6 +888,7 @@ xtc_tls_handshake(xtc_tls_t *tls)
 			if (vr != GNUTLS_E_SUCCESS || status != 0)
 				return XTC_E_INTERNAL;
 		}
+		tls->handshake_done = 1;
 		return XTC_OK;
 	}
 

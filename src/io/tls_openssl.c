@@ -124,6 +124,9 @@ xtc_ssl_write_ex(SSL *ssl, const void *buf, size_t len, size_t *written)
 #define xtc_ssl_write_ex SSL_write_ex
 #endif
 
+#define XTC_TLS_SESS_TAG "xto1"   /* marks this backend's saved sessions */
+#include "tls_common.h"
+
 /* -------------------------------------------------------------------------
  * Internal struct definitions.
  * ----------------------------------------------------------------------- */
@@ -150,6 +153,7 @@ struct xtc_tls_ctx {
 	unsigned char    ticket_keys[2][XTC_TLS_TICKET_KEY_LEN];
 	int              n_keys;
 	pthread_mutex_t  ticket_lock;
+	unsigned char    trust[XTC_TLS_ID_LEN];   /* see tls_common.h */
 };
 
 struct xtc_tls {
@@ -169,9 +173,8 @@ struct xtc_tls {
 	struct ktls_sig *sig;              /* the bracket of the OpenSSL call
 	                                    * in progress, or NULL */
 	int              ssl_wpend;        /* an SSL_write wants a retry */
+	struct xtc_tls_offer offer;        /* a CLIENT's saved session */
 };
-
-#include "tls_common.h"   /* after struct xtc_tls: shared want-flag accessors */
 
 void __xtc_net_ktls_seen(void);   /* io_net.c: arm xtc_net_close's kTLS bracket */
 static void ktls_sig_enter(xtc_tls_t *, struct ktls_sig *);
@@ -343,6 +346,28 @@ clienthello_sni(SSL *ssl, char *out, size_t outsz)
 	return 1;
 }
 
+/*
+ * Narrow ssl's version range to what ctx also allows; SSL_set_SSL_CTX
+ * leaves it at the listener's.  Never widen it: a listener that takes
+ * only TLS 1.3 stays that way when the chosen context sets no minimum.
+ * (0, no limit, is below every version.)  Returns 0 on failure.
+ */
+static int
+narrow_versions(SSL *ssl, SSL_CTX *ctx)
+{
+	long lo = SSL_CTX_get_min_proto_version(ctx);
+	long hi = SSL_CTX_get_max_proto_version(ctx);
+	long cur = SSL_get_max_proto_version(ssl);
+
+	if (lo > SSL_get_min_proto_version(ssl) &&
+	    SSL_set_min_proto_version(ssl, lo) != 1)
+		return 0;
+	if (hi != 0 && (cur == 0 || hi < cur) &&
+	    SSL_set_max_proto_version(ssl, hi) != 1)
+		return 0;
+	return 1;
+}
+
 static int
 client_hello_cb(SSL *ssl, int *al, void *arg)
 {
@@ -353,7 +378,6 @@ client_hello_cb(SSL *ssl, int *al, void *arg)
 	char                name[256];
 	int                 have_name;
 
-	(void)al;
 	if (c == NULL || c->sni_cb == NULL)
 		return SSL_CLIENT_HELLO_SUCCESS;
 
@@ -380,10 +404,24 @@ client_hello_cb(SSL *ssl, int *al, void *arg)
 		 * mode does NOT follow SSL_set_SSL_CTX in all OpenSSL
 		 * versions, so re-apply it explicitly from the new ctx. */
 		int vmode = SSL_CTX_get_verify_mode(chosen->ssl_ctx);
+		unsigned char id[XTC_TLS_ID_LEN];
+
 		if (SSL_set_SSL_CTX(ssl, chosen->ssl_ctx) == NULL)
 			return SSL_CLIENT_HELLO_SUCCESS;  /* keep current */
 		SSL_set_options(ssl, SSL_CTX_get_options(chosen->ssl_ctx));
 		SSL_set_verify(ssl, vmode, NULL);
+		/* The peer is checked under the settings of both contexts,
+		 * since groups stays with the one the connection was made
+		 * from.  So a session made here resumes only through two
+		 * contexts like these, and not at either one alone. */
+		memcpy(id, chosen->trust, sizeof id);
+		xtc_tls_id_mix(id, (t != NULL ? t->ctx : c)->trust,
+		    XTC_TLS_ID_LEN);
+		if (SSL_set_session_id_context(ssl, id, sizeof id) != 1 ||
+		    !narrow_versions(ssl, chosen->ssl_ctx)) {
+			*al = SSL_AD_INTERNAL_ERROR;
+			return SSL_CLIENT_HELLO_ERROR;
+		}
 	}
 	return SSL_CLIENT_HELLO_SUCCESS;
 }
@@ -792,6 +830,21 @@ openssl_apply_resumption(struct xtc_tls_ctx *c, const xtc_tls_opts_t *opts)
 	if (cache > 0 && c->role != XTC_TLS_SERVER)
 		return XTC_E_INVAL;   /* a client has no server-side cache */
 
+	/*
+	 * The session id context goes into every session, a ticket's too,
+	 * and OpenSSL resumes one only where it is the same.  The trust id
+	 * keeps out a session from a context that checks less or trusts
+	 * another CA.  Such a session does arrive: shared ticket keys carry
+	 * it, and so does an SNI swap, which keeps the listener's cache and
+	 * the ticket key OpenSSL made for the listener.  With no id
+	 * at all, a server that checks client certificates would fail the
+	 * handshake of every client that offers a session.
+	 */
+	if (c->role == XTC_TLS_SERVER &&
+	    SSL_CTX_set_session_id_context(c->ssl_ctx, c->trust,
+	    sizeof c->trust) != 1)
+		return XTC_E_INTERNAL;
+
 	if (life == 0 && cache == 0) {
 		/* The 2.4 posture, still the default. */
 		SSL_CTX_set_session_cache_mode(c->ssl_ctx, SSL_SESS_CACHE_OFF);
@@ -838,19 +891,6 @@ openssl_apply_resumption(struct xtc_tls_ctx *c, const xtc_tls_opts_t *opts)
 		SSL_CTX_sess_set_cache_size(c->ssl_ctx, (long)cache);
 		if (life == 0)
 			SSL_CTX_set_timeout(c->ssl_ctx, 300);  /* OpenSSL's own */
-		/*
-		 * A server's session-ID cache needs a session_id_context, or
-		 * OpenSSL refuses to resume from it.  The context separates
-		 * sessions of different server configurations sharing a
-		 * cache; one constant per libxtc context is right here,
-		 * because each xtc_tls_ctx_t has its own SSL_CTX and so its
-		 * own cache.
-		 */
-		{
-			static const unsigned char sid[] = "xtc";
-			(void)SSL_CTX_set_session_id_context(c->ssl_ctx, sid,
-			    sizeof sid - 1);
-		}
 	} else {
 		/* Tickets only: no server cache to keep.  OpenSSL still needs
 		 * the ticket path enabled, which SSL_SESS_CACHE_OFF does not
@@ -859,6 +899,48 @@ openssl_apply_resumption(struct xtc_tls_ctx *c, const xtc_tls_opts_t *opts)
 	}
 	SSL_CTX_set_session_cache_mode(c->ssl_ctx, mode);
 	return XTC_OK;
+}
+
+/*
+ * Load crl_file into the store, as X509_STORE_load_locations would, and mix
+ * what was loaded into `id'.  Returns 0 if the file holds no CRL or
+ * certificate.  The file is read once, so a CRL that is replaced while the
+ * context is made cannot differ from the one the id stands for.
+ */
+static int
+load_crl_file(X509_STORE *store, const char *path,
+    unsigned char id[XTC_TLS_ID_LEN])
+{
+	unsigned char md[EVP_MAX_MD_SIZE];
+	unsigned int len;
+	STACK_OF(X509_INFO) *all = NULL;
+	X509_INFO *xi;
+	BIO *in;
+	int i, n = 0, ok = 1;
+
+	/* With no callback the last argument is the passphrase: no prompt. */
+	if ((in = BIO_new_file(path, "r")) != NULL)
+		all = PEM_X509_INFO_read_bio(in, NULL, NULL, (void *)"");
+	for (i = 0; ok && i < (int)sk_X509_INFO_num(all); i++) {
+		xi = sk_X509_INFO_value(all, i);
+		if (xi->crl != NULL) {
+			ok = X509_STORE_add_crl(store, xi->crl) == 1 &&
+			    X509_CRL_digest(xi->crl, EVP_sha256(), md, &len) == 1;
+			if (ok)
+				xtc_tls_id_mix(id, md, len);
+			n++;
+		}
+		if (ok && xi->x509 != NULL) {
+			ok = X509_STORE_add_cert(store, xi->x509) == 1 &&
+			    X509_digest(xi->x509, EVP_sha256(), md, &len) == 1;
+			if (ok)
+				xtc_tls_id_mix(id, md, len);
+			n++;
+		}
+	}
+	sk_X509_INFO_pop_free(all, X509_INFO_free);
+	BIO_free(in);
+	return ok && n > 0;
 }
 
 /* -------------------------------------------------------------------------
@@ -877,6 +959,7 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	struct xtc_tls_ctx    *c;
 	const SSL_METHOD      *method;
 	xtc_tls_verify_mode_t  vm;
+	unsigned char          crls[XTC_TLS_ID_LEN] = { 0 };
 	int                    rc;
 
 	if (out == NULL)
@@ -900,6 +983,9 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	c->alpn_protos_len = 0;
 	(void)pthread_mutex_init(&c->ticket_lock, NULL);
 
+	vm = resolve_verify(role, opts);
+	xtc_tls_trust_id(c->trust, vm, opts);
+
 	method = (role == XTC_TLS_SERVER)
 	    ? TLS_server_method()
 	    : TLS_client_method();
@@ -918,12 +1004,9 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 		(void)SSL_CTX_set_ex_data(c->ssl_ctx, s_ctx_appdata_idx, c);
 #endif
 
-	if (opts == NULL)
-		goto done;
-
 	/*
-	 * ---- Server-safe hardening (applied unconditionally; documented
-	 * defaults, not knobs) ----
+	 * ---- Server-safe hardening (applied unconditionally, so also with
+	 * NULL opts; documented defaults, not knobs) ----
 	 *   - No TLS compression (CRIME).
 	 *   - No renegotiation (a DB server never needs it; disabling it
 	 *     removes a DoS / attack surface).  SSL_OP_NO_RENEGOTIATION
@@ -943,14 +1026,16 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 #endif
 	SSL_CTX_set_mode(c->ssl_ctx, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
 
+	if (opts == NULL)
+		goto done;
+
 	/* ---- Passphrase callback for an encrypted key (must be set before
-	 * the key load below). ---- */
-	if (opts->passphrase_cb != NULL) {
-		c->passphrase_cb       = opts->passphrase_cb;
-		c->passphrase_userdata = opts->passphrase_userdata;
-		SSL_CTX_set_default_passwd_cb(c->ssl_ctx, passphrase_shim);
-		SSL_CTX_set_default_passwd_cb_userdata(c->ssl_ctx, c);
-	}
+	 * the key load below).  Set even when the caller has none: without
+	 * one OpenSSL prompts on the terminal and waits. ---- */
+	c->passphrase_cb       = opts->passphrase_cb;
+	c->passphrase_userdata = opts->passphrase_userdata;
+	SSL_CTX_set_default_passwd_cb(c->ssl_ctx, passphrase_shim);
+	SSL_CTX_set_default_passwd_cb_userdata(c->ssl_ctx, c);
 
 	/* ---- Certificate (PEM chain file) ---- */
 	if (opts->cert_file != NULL) {
@@ -976,6 +1061,13 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	}
 
 	/* ---- Minimum TLS version ---- */
+	/* A window with nothing in it, or a maximum no library has, which
+	 * LibreSSL would take. */
+	if (opts->max_version > XTC_TLS_VER_13 || (opts->max_version != 0 &&
+	    opts->min_version > opts->max_version)) {
+		xtc_tls_ctx_destroy(c);
+		return XTC_E_INVAL;
+	}
 	if (opts->min_version != 0) {
 		int v = xtc_ver_to_openssl(opts->min_version);
 		if (SSL_CTX_set_min_proto_version(c->ssl_ctx, v) <= 0) {
@@ -1043,9 +1135,11 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	/* ---- CRL-based revocation checking ---- */
 	if (opts->crl_file != NULL || opts->crl_dir != NULL) {
 		X509_STORE *store = SSL_CTX_get_cert_store(c->ssl_ctx);
-		if (store == NULL ||
-		    X509_STORE_load_locations(store, opts->crl_file,
-		                              opts->crl_dir) != 1)
+		if (store == NULL || (opts->crl_file != NULL &&
+		    !load_crl_file(store, opts->crl_file, crls)))
+			goto cfg_fail;
+		if (opts->crl_dir != NULL &&
+		    X509_STORE_load_locations(store, NULL, opts->crl_dir) != 1)
 			goto cfg_fail;
 		X509_STORE_set_flags(store,
 		    X509_V_FLAG_CRL_CHECK | X509_V_FLAG_CRL_CHECK_ALL);
@@ -1097,6 +1191,8 @@ done:
 	 * the hardening default stays, and a NULL opts lands here too, which
 	 * is why this is after `done:` rather than in the block above.
 	 */
+	xtc_tls_trust_settle(c->trust, vm, opts);
+	xtc_tls_id_mix(c->trust, crls, sizeof crls);
 	if ((rc = openssl_apply_resumption(c, opts)) != XTC_OK) {
 		xtc_tls_ctx_destroy(c);
 		return rc;
@@ -1113,7 +1209,6 @@ done:
 	 * (certificate auth then optional, decided later).  A server never
 	 * trusts the system store for client certificates.
 	 */
-	vm = resolve_verify(role, opts);
 	if (vm != XTC_TLS_VERIFY_NONE) {
 		int mode = SSL_VERIFY_PEER;
 		if (role == XTC_TLS_SERVER && vm == XTC_TLS_VERIFY_REQUIRE)
@@ -1248,6 +1343,7 @@ xtc_tls_destroy(xtc_tls_t *tls)
 	__xtc_tls_fd_unbind(tls->fd, tls);
 	if (tls->ssl != NULL)
 		SSL_free(tls->ssl);
+	xtc_tls_offer_drop(&tls->offer);
 	__os_free(tls);
 }
 
@@ -1344,6 +1440,9 @@ xtc_tls_session_get(const xtc_tls_t *tls, void *buf, size_t buflen,
 		return XTC_E_INVAL;
 	if (tls->ctx->role != XTC_TLS_CLIENT)
 		return XTC_E_NOTFOUND;   /* a server's sessions are its own */
+	/* The tag below says what was checked, so nothing before it was. */
+	if (!SSL_is_init_finished(tls->ssl))
+		return XTC_E_NOTFOUND;
 	/* A reference, so it survives the SSL being reused or freed between
 	 * here and the i2d below. */
 	if ((sess = SSL_get1_session(tls->ssl)) == NULL)
@@ -1353,12 +1452,12 @@ xtc_tls_session_get(const xtc_tls_t *tls, void *buf, size_t buflen,
 		SSL_SESSION_free(sess);
 		return XTC_E_NOTFOUND;
 	}
-	*out_len = (size_t)n;
-	if ((size_t)n > buflen) {
+	*out_len = XTC_TLS_SESS_TAG_LEN + (size_t)n;
+	if (*out_len > buflen) {
 		SSL_SESSION_free(sess);
 		return XTC_E_RANGE;     /* *out_len tells the caller the size */
 	}
-	p = buf;
+	p = (unsigned char *)buf + XTC_TLS_SESS_TAG_LEN;
 	/* i2d advances p, which is why it gets a local copy of the pointer. */
 	n = i2d_SSL_SESSION(sess, &p);
 	SSL_SESSION_free(sess);
@@ -1366,29 +1465,39 @@ xtc_tls_session_get(const xtc_tls_t *tls, void *buf, size_t buflen,
 		*out_len = 0;
 		return XTC_E_NOTFOUND;
 	}
-	*out_len = (size_t)n;
+	*out_len = XTC_TLS_SESS_TAG_LEN + (size_t)n;
+	xtc_tls_offer_tag(&tls->offer, tls->ctx->trust, buf, *out_len);
 	return XTC_OK;
 }
 
 int
 xtc_tls_session_set(xtc_tls_t *tls, const void *session, size_t len)
 {
-	const unsigned char *p = session;
-	SSL_SESSION *sess;
-	int ok;
-
 	if (tls == NULL || session == NULL || len == 0 || len > INT_MAX)
 		return XTC_E_INVAL;
 	if (tls->ssl == NULL || tls->ctx == NULL)
 		return XTC_E_INVAL;
 	if (tls->ctx->role != XTC_TLS_CLIENT)
 		return XTC_E_INVAL;   /* only a client offers a session */
-	if ((sess = d2i_SSL_SESSION(NULL, &p, (long)len)) == NULL)
-		return XTC_E_INVAL;   /* not a session this backend wrote */
-	ok = SSL_set_session(tls->ssl, sess) == 1;
-	/* SSL_set_session takes its own reference. */
-	SSL_SESSION_free(sess);
-	return ok ? XTC_OK : XTC_E_INVAL;
+	return xtc_tls_offer_set(&tls->offer, session, len);
+}
+
+/* Start the handshake with the saved session, if this connection may use
+ * it (see struct xtc_tls_offer). */
+static void
+offer_session(struct xtc_tls *tls)
+{
+	const unsigned char *p;
+	SSL_SESSION *sess;
+	size_t len = 0;
+
+	p = xtc_tls_offer_take(&tls->offer, tls->ctx->trust, &len);
+	if (p != NULL && (sess = d2i_SSL_SESSION(NULL, &p, (long)len)) != NULL) {
+		(void)SSL_set_session(tls->ssl, sess);
+		/* SSL_set_session took its own reference. */
+		SSL_SESSION_free(sess);
+	}
+	xtc_tls_offer_drop(&tls->offer);
 }
 
 /* -------------------------------------------------------------------------
@@ -1570,6 +1679,8 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 		return XTC_E_INVAL;
 	if (tls->ctx != NULL && tls->ctx->role != XTC_TLS_CLIENT)
 		return XTC_OK;   /* no-op on the server side */
+	if (tls->offer.started)
+		return XTC_E_INVAL;   /* must precede xtc_tls_handshake */
 	if (name == NULL || name[0] == '\0') {
 		(void)SSL_set_tlsext_host_name(tls->ssl, NULL);
 		/* Clear the name check (tls_set1_peername with NULL).
@@ -1589,6 +1700,7 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 		(void)tls_set1_peername(tls->ssl, NULL, &tls->host_is_ip);
 		tls->host_set = 0;
 #endif
+		xtc_tls_offer_name(&tls->offer, NULL);
 		return XTC_OK;
 	}
 	/* Send SNI in the ClientHello ... */
@@ -1601,6 +1713,7 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 	if (tls_set1_peername(tls->ssl, name, &tls->host_is_ip) != 1)
 		return XTC_E_NOMEM;
 	tls->host_set = 1;
+	xtc_tls_offer_name(&tls->offer, name);
 	return XTC_OK;
 }
 
@@ -1628,6 +1741,8 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 static void
 tls_op_begin(xtc_tls_t *tls)
 {
+	if (!tls->offer.started)
+		offer_session(tls);
 	ERR_clear_error();
 	xtc_tls_clear_wants(tls);
 }

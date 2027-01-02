@@ -559,12 +559,14 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	TimeStamp           ts;
 	SECURITY_STATUS     ss;
 	unsigned long       direction;
-	int                 rc;
+	int                 rc, vmin, vmax;
 
 	if (out == NULL)
 		return XTC_E_INVAL;
 	*out = NULL;
-	if ((rc = __xtc_tls_opts_in(&opts, &opts_full)) != XTC_OK)
+	if ((rc = __xtc_tls_opts_in(&opts, &opts_full)) != XTC_OK ||
+	    (rc = xtc_tls_crl_nosys(opts)) != XTC_OK ||
+	    (rc = xtc_tls_version_window(opts, &vmin, &vmax)) != XTC_OK)
 		return rc;
 
 	if ((rc = __os_calloc(1, sizeof(*c), (void **)&c)) != XTC_OK)
@@ -618,9 +620,7 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 
 	memset(&sc, 0, sizeof(sc));
 	sc.dwVersion = SCHANNEL_CRED_VERSION;
-	sc.grbitEnabledProtocols = proto_mask(role,
-	    opts ? opts->min_version : 0,
-	    opts ? opts->max_version : 0);
+	sc.grbitEnabledProtocols = proto_mask(role, vmin, vmax);
 
 	if (c->cert != NULL) {
 		sc.cCreds = 1;
