@@ -127,6 +127,9 @@ write_cases() {
 		"298;test_sim_composition;0;0;INV2 links fire" \
 		"299;test_sim_down_kind;0;1;a fault under a library lock was contained" \
 		"300;test_sim_lrlock;0;0;a fiber yielded holding an internal lock" \
+		"310;test_sim_sched;0;0;a compute fiber held a timer" \
+		"311;test_sim_sched;0;0;a compute fiber held a timer" \
+		"313;test_sim_sched;0;0;a busy loop held a (timer|message)" \
 		"68;test_sim_offloop_wait;0;0;a timed wait off a fiber did not return at once" \
 		"72;test_sim_sqlxtc_uniq;1;1;UNIQUE: value [0-9]+ \\([0-9]+ bytes\\) is held by ([2-9]|[1-9][0-9]+) rows" \
 		"73;test_sim_sqlxtc_uniq;1;1;(UNIQUE: value [0-9]+ \\((49[89]|[5-9][0-9]{2}|[0-9]{4}) bytes\\) is held by|INDEX: value)" \
@@ -230,6 +233,14 @@ write_cases() {
 # 300 LRLOCK_YIELD_LOCKED lock_lr.c a writer waits for the readers with the
 #               thread's count of held locks raised -> no fiber yields
 #               holding an internal lock (the simulator's own check)
+# 310 POLL_RUNS_ONLY loop.c counts the runs between two fairness polls and
+#               not their time -> a due timer is served
+#               when the run they came due in ends, however long runs are
+# 311 POLL_AFTER_REQUEUE loop.c polls after it has queued the fiber whose
+#               long run just ended -> what the poll wakes runs before it
+# 313 POLL_UNYIELDED loop.c polls after every long run, not only after one
+#               that yielded -> on a loop that is merely busy a due timer, and
+#               a message and its reply, wait for about one poll's events
 # 67 PART_SYSDROP proc.c the sim's partition cuts DOWN and link EXIT too
 #               -> a death across a cut still reaches its watcher
 # 68 SIM_OFFLOOP_WAIT sim.c a timed wait off a fiber reads the wall

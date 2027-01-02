@@ -173,7 +173,8 @@ in priority order:
    test_sim_determinism_guard.c asserts each one still fires, so this
    list cannot silently rot):
      - real/monotonic clock  -- src/os/os_time.c (__os_clock_mono's
-       non-virtualized fallbacks, and __os_clock_real on BOTH the POSIX
+       and __os_clock_mono_coarse's non-virtualized fallbacks, and
+       __os_clock_real on BOTH the POSIX
        and Windows branches; the WALL clock is never virtualized)
      - environment read      -- src/os/os_env.c (__os_env_get)
      - raw OS thread id      -- src/os/os_thread.c (__os_thread_self)

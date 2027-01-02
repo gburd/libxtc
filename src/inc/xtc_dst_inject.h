@@ -493,4 +493,28 @@
  */
 #define XTC_DST_BUG_UPGRADE_DROPS_SECOND 309
 
+/*
+ * 310 POLL_RUNS_ONLY: loop.c counts runs between two fairness polls and
+ * not the time they take, so beside a fiber that computes for 10 ms at a
+ * time a ready fd and a due timer wait for 64 runs, 0.64 s
+ * (test_sim_sched: "a compute fiber held a timer").
+ */
+#define XTC_DST_BUG_POLL_RUNS_ONLY 310
+
+/*
+ * 311 POLL_AFTER_REQUEUE: loop.c makes the fairness poll that is due by
+ * time after it has queued the fiber whose run just ended, so whatever
+ * the poll wakes waits for one more of that fiber's runs, every time
+ * (test_sim_sched: "a compute fiber held a timer").
+ */
+#define XTC_DST_BUG_POLL_AFTER_REQUEUE 311
+
+/*
+ * 313 POLL_UNYIELDED: loop.c polls after every long run and not only after
+ * one that yielded, so on a loop that is merely busy with requests of 1 ms
+ * the queue grows to every ready connection in front of each timer and
+ * message (test_sim_sched: "a busy loop held").
+ */
+#define XTC_DST_BUG_POLL_UNYIELDED 313
+
 #endif /* XTC_DST_INJECT_H */
