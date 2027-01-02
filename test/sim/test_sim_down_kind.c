@@ -28,12 +28,18 @@
  * replays byte-identically (counts and scheduler state hash).  A
  * mismatch prints the child, the expected and the observed kind/code.
  *
+ * A last phase, in a child process, faults in an xtc_reg_members visitor,
+ * which runs with the registry's lock held.  No DOWN can report that one:
+ * the lock would stay held, and the next fiber to take it would block its
+ * loop.  So the fault must end the process.
+ *
  * Planted bugs (src/inc/xtc_dst_inject.h) this test must catch:
  *   31 EXITNEG    the reason+1 kill/exit encoding: a kill with -1 is
  *                 dropped and xtc_exit_self(-1) reads CLEAN.
  *   32 FAULTKIND  the fault_sig override dropped: FRAME reads EXIT 11.
  *   33 KILLKIND   a kill reported as EXIT, not KILLED.
  *   34 INITEXIT   a failed svr init returns normally: INIT reads CLEAN.
+ *   299 FAULT_LOCKED the fault under the registry's lock is contained.
  *
  * Usage: test_sim_down_kind [base [count]]
  */
@@ -47,10 +53,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include "xtc.h"
 #include "xtc_exec.h"
 #include "xtc_proc.h"
+#include "xtc_reg.h"
 #include "sim_int.h"
 #include "xtc_svr.h"
 
@@ -325,6 +334,62 @@ run_one(uint64_t seed, int *out_downs, int *out_bad, uint64_t *out_state)
 	return rc;
 }
 
+/* A sanitizer owns SIGSEGV: see locked_fault_escalates. */
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define SIM_SANITIZER 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define SIM_SANITIZER 1
+#endif
+#endif
+
+static int
+fault_visit(xtc_pid_t pid, void *user)
+{
+	(void)pid;
+	*(volatile int *)user = 1; /* boom, with the registry's lock held */
+	return 0;
+}
+
+static void
+locked_faulter(void *arg)
+{
+	volatile uintptr_t addr = 0x10;
+	(void)xtc_reg_put(arg, "n", xtc_self(), NULL, 0);
+	(void)xtc_reg_members(arg, "n", fault_visit, (void *)addr);
+}
+
+/* 1 if a fault under a library lock ended the process with SIGSEGV. */
+static int
+locked_fault_escalates(uint64_t seed)
+{
+#if defined(SIM_SANITIZER)
+	(void)seed;
+	(void)locked_faulter;
+	return 1; /* the sanitizer's report ends the process its own way */
+#else
+	xtc_exec_t *e = NULL;
+	xtc_reg_t *r = NULL;
+	pid_t pid;
+	int st = 0;
+
+	(void)fflush(stdout);
+	if ((pid = fork()) == 0) {
+		(void)close(STDERR_FILENO);
+		if (xtc_exec_create(&(xtc_exec_opts_t){
+		        .size = sizeof(xtc_exec_opts_t), .n_loops = N_LOOPS },
+		        &e) == XTC_OK &&
+		    xtc_reg_create(&r) == XTC_OK &&
+		    xtc_proc_spawn(xtc_exec_loop(e, 1), locked_faulter, r,
+		        NULL, NULL) == XTC_OK)
+			(void)xtc_sim_exec_run(e, seed, 1000000);
+		_exit(0);
+	}
+	return pid > 0 && waitpid(pid, &st, 0) == pid && WIFSIGNALED(st) &&
+	    WTERMSIG(st) == SIGSEGV;
+#endif
+}
+
 int
 main(int argc, char **argv)
 {
@@ -364,12 +429,17 @@ main(int argc, char **argv)
 		    (unsigned long long)seed, downs, want, nbad, rc);
 		fails++;
 	}
+	if (!locked_fault_escalates(base)) {
+		printf("FAIL: a fault under a library lock was contained\n");
+		return 1;
+	}
 	if (fails == 0) {
 		printf(
 		    "OK: DOWN classification DST -- %d seeds x %d children "
 		    "(clean, exit, kill, masked kill, user-frame fault, "
 		    "failed svr init): every DOWN carried its kind and code, "
-		    "all replay\n",
+		    "all replay, and a fault under a library lock ends the "
+		    "process\n",
 		    n, want);
 		return 0;
 	}

@@ -654,27 +654,27 @@ static void
 courier_link(xtc_tnt_courier_arg_t *ca)
 {
 	xtc_tnt_shard_t *sh = ca->shard;
-	pthread_mutex_lock(&sh->comp_lock);
+	(void)__xtc_mtx_lock(&sh->comp_lock);
 	ca->prev = NULL;
 	ca->next = sh->couriers;
 	if (sh->couriers != NULL)
 		sh->couriers->prev = ca;
 	sh->couriers = ca;
-	pthread_mutex_unlock(&sh->comp_lock);
+	(void)__xtc_mtx_unlock(&sh->comp_lock);
 }
 
 static void
 courier_unlink(xtc_tnt_courier_arg_t *ca)
 {
 	xtc_tnt_shard_t *sh = ca->shard;
-	pthread_mutex_lock(&sh->comp_lock);
+	(void)__xtc_mtx_lock(&sh->comp_lock);
 	if (ca->prev != NULL)
 		ca->prev->next = ca->next;
 	else
 		sh->couriers = ca->next;
 	if (ca->next != NULL)
 		ca->next->prev = ca->prev;
-	pthread_mutex_unlock(&sh->comp_lock);
+	(void)__xtc_mtx_unlock(&sh->comp_lock);
 }
 
 /* Commit a single staged op by spawning a courier. */
@@ -1127,27 +1127,27 @@ static void
 timer_link(xtc_tnt_timer_arg_t *ta)
 {
 	xtc_tnt_shard_t *sh = ta->shard;
-	pthread_mutex_lock(&sh->comp_lock);
+	(void)__xtc_mtx_lock(&sh->comp_lock);
 	ta->prev = NULL;
 	ta->next = sh->timers;
 	if (sh->timers != NULL)
 		sh->timers->prev = ta;
 	sh->timers = ta;
-	pthread_mutex_unlock(&sh->comp_lock);
+	(void)__xtc_mtx_unlock(&sh->comp_lock);
 }
 
 static void
 timer_unlink(xtc_tnt_timer_arg_t *ta)
 {
 	xtc_tnt_shard_t *sh = ta->shard;
-	pthread_mutex_lock(&sh->comp_lock);
+	(void)__xtc_mtx_lock(&sh->comp_lock);
 	if (ta->prev != NULL)
 		ta->prev->next = ta->next;
 	else
 		sh->timers = ta->next;
 	if (ta->next != NULL)
 		ta->next->prev = ta->prev;
-	pthread_mutex_unlock(&sh->comp_lock);
+	(void)__xtc_mtx_unlock(&sh->comp_lock);
 }
 
 static void

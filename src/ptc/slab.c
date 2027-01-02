@@ -1117,6 +1117,7 @@ xtc_slab_destroy(xtc_slab_t *s)
 static void
 __shm_lock(struct xtc_slab_shm_header *hdr)
 {
+	__xtc_unsafe_enter();
 	while (xtc_atomic_exchange_u32(&hdr->free_lock, 1, xtc_mo_acquire) != 0)
 		;   /* spin: held only for two memory ops */
 }
@@ -1125,6 +1126,7 @@ static void
 __shm_unlock(struct xtc_slab_shm_header *hdr)
 {
 	xtc_atomic_store_u32(&hdr->free_lock, 0, xtc_mo_release);
+	__xtc_unsafe_leave();
 }
 
 /* Pop a reclaimed slot offset, or XTC_SHM_FREE_NIL if the list is

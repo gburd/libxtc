@@ -504,6 +504,51 @@ test_dtor_killed(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/*
+ * A destructor that runs as its receiver's mailbox is freed runs past that
+ * process's exit, which has reported to its links already.  A link made
+ * there would never report, so both calls refuse it.
+ */
+static int g_dt_link, g_dt_spawn;
+static xtc_pid_t g_dt_tx;
+
+static void
+dt_child(void *arg)
+{
+	(void)arg;
+}
+
+static void
+dt_link_dtor(void *buf, void *ud)
+{
+	(void)ud;
+	g_dt_link = xtc_link(g_dt_tx);
+	g_dt_spawn = xtc_proc_spawn_link(g_loop, dt_child, NULL, NULL, NULL);
+	xtc_free(buf);
+}
+
+static void
+dt_link_tx(void *arg)
+{
+	(void)arg;
+	g_dt_tx = xtc_self();
+	munit_assert_int(xtc_send_owned_dtor(g_dt_rx, xtc_malloc(8), 8,
+	    dt_link_dtor, NULL), ==, XTC_OK);
+	(void)xtc_exit_pid(g_dt_rx, 1);
+	(void)xtc_proc_sleep(20LL * 1000 * 1000);
+}
+
+static MunitResult
+test_dtor_link(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	g_dt_link = g_dt_spawn = 1;
+	run2(dt_sleeper, NULL, dt_link_tx, NULL, &g_dt_rx);
+	munit_assert_int(g_dt_link, ==, XTC_E_INVAL);
+	munit_assert_int(g_dt_spawn, ==, XTC_E_INVAL);
+	return MUNIT_OK;
+}
+
 static void
 dt_receiver(void *arg)
 {
@@ -590,6 +635,7 @@ static MunitTest tests[] = {
 	{ "/owned_crossthread", test_owned_crossthread, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/owned_drop_on_exit", test_owned_drop_on_exit, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/dtor_killed", test_dtor_killed, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/dtor_link", test_dtor_link, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/dtor_received", test_dtor_received, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/dtor_refused_and_fini", test_dtor_refused, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }

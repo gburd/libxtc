@@ -35,7 +35,7 @@
 
 #include "xtc_int.h"
 #include "xtc_log.h"
-#include "preempt_int.h" /* __xtc_unsafe_enter/leave */
+#include "preempt_int.h" /* __xtc_unsafe_enter/leave, __xtc_mtx_lock */
 #include "coro_int.h"    /* __xtc_current_task: strict-context reports */
 #include "loop_int.h"    /* __xtc_current_loop_get: the same */
 
@@ -618,7 +618,7 @@ xtc_log_drain(xtc_log_t *log)
 	int line_len, n_drained = 0;
 
 	if (log == NULL) return 0;
-	(void)pthread_mutex_lock(&log->drain_lock);
+	(void)__xtc_mtx_lock(&log->drain_lock);
 	for (;;) {
 		/* Format out of the slot and give the slot back, then call
 		 * the sink with no slot held. */
@@ -651,7 +651,7 @@ xtc_log_drain(xtc_log_t *log)
 		}
 		n_drained++;
 	}
-	(void)pthread_mutex_unlock(&log->drain_lock);
+	(void)__xtc_mtx_unlock(&log->drain_lock);
 	return n_drained;
 }
 

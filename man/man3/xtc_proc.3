@@ -1221,6 +1221,29 @@ message
 decode with
 .Fn xtc_down_info Pc
 for every linked exit, normal or not.
+.Dv XTC_OK
+means that the link is made and that each end's exit will reach the
+other, however soon it comes.  A process that is running its
+.Fn xtc_proc_at_exit
+callbacks still reports its exit, after they end, but hears of no other:
+its mailbox takes no more messages, and it is ending already.
+A process that is gone, or whose exit completes during the call, is
+.Er XTC_E_INVAL
+and no link.  (Through 2.9.1, one that exited during the call, and a
+link made in the caller's own at-exit callback, could be
+.Dv XTC_OK
+with no link behind it.)
+.Er XTC_E_NOMEM
+makes no link either.
+In an
+.Fn xtc_send_owned_dtor
+destructor that runs because the calling process is gone,
+.Fn xtc_link
+and
+.Fn xtc_proc_spawn_link
+are
+.Er XTC_E_INVAL :
+its exit has been reported already.
 .Fn xtc_unlink
 removes the link, both ends of it: after it returns, neither proc's exit
 kills the other or sends it an
@@ -1254,6 +1277,23 @@ creates a unidirectional monitor.  The watcher receives a
 message
 .Po Vt {kind='D', ref, pid, reason} Pc
 when the monitored process exits.
+A process that is already gone, or whose exit completes during the call,
+is not an error: the watcher receives its DOWN at once, with the reason
+.Dv XTC_DOWN_NOPROC .
+One that is running its
+.Fn xtc_proc_at_exit
+callbacks is not gone yet: its DOWN comes after they end, with its real
+reason.  (Through 2.9.1, that was
+.Dv XTC_DOWN_NOPROC
+at once, while the process still held what its callbacks release.)
+.Dv XTC_OK
+therefore means that one DOWN is or will be sent.  (Through 2.9.1, a
+process that exited during the call could send none.)
+.Er XTC_E_NOMEM
+monitors nothing.  An
+.Fn xtc_proc_at_exit
+callback of the caller can wait for no DOWN: the mailbox of a process
+that is exiting takes no more messages.
 DOWN and EXIT messages are not subject to
 .Fa mailbox_cap :
 they are bounded by the number of monitors and links, so a watcher
@@ -1505,6 +1545,56 @@ A dispatch of
 .Pq Xr xtc_par 3
 is such a region too: its pool threads use the dispatching proc's
 frames, which a contained fault would unwind under them.
+.Pp
+A fault raised while the thread holds one of libxtc's own locks, or is
+inside the allocator called through libxtc, is not contained either and
+ends the process: the unwind would leave the lock held, and the next
+process to need it would block its loop for good.
+An application meets this in the callbacks that run under a lock: the
+visitor of
+.Xr xtc_reg_members 3 ,
+.Xr xtc_reg_visit 3 ,
+or
+.Xr xtc_metrics_iterate 3 ,
+a destructor of
+.Xr xtc_pdict 3 ,
+a validator of
+.Xr xtc_cfg 3 ,
+the comparison function of an
+.Xr xtc_chash 3
+or
+.Xr xtc_cskip 3
+during an insert or a remove, a victim picker of
+.Xr xtc_lockmgr 3 ,
+the handler of
+.Fn xtc_lwlock_track_set_handler
+.Pq Xr xtc_lwlock 3 ,
+an alert callback of
+.Xr xtc_res 3
+when a slab cache or a channel with that accountant makes the charge, a
+log sink, and an allocator hook.
+A bad pointer that libxtc reads under a lock, such as the key of
+.Fn xtc_pdict_put ,
+does the same.
+For the same reason none of them may park or yield, or end its process
+with
+.Fn xtc_exit_self :
+the lock would stay held meanwhile, or for good.
+The code between
+.Fn xtc_lrlock_write_begin
+and
+.Fn xtc_lrlock_write_end
+.Pq Xr xtc_lrlock 3
+is a critical section of its process, with the same result.
+Copy what the callback needs, and work on the copy after the call.
+libxtc cannot see a lock that is not its own: a fault inside
+.Xr malloc 3
+or
+.Xr stdio 3
+called directly by the application is contained, and the C library's lock
+stays held.
+Through 2.9.1 a fault under libxtc's locks was
+contained as well.
 The recovery frame only
 unwinds the call stack; locks, fds, allocations and other resources
 held at fault time are the recovery block's responsibility to

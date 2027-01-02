@@ -11,6 +11,7 @@
 #include "xtc_app.h"
 #include "xtc_exec.h"
 #include "proc_int.h"      /* owner-qualified presence/kill/send */
+#include "preempt_int.h"   /* __xtc_mtx_lock */
 #include "xtc_io.h"        /* XTC_IO_READABLE */
 #include "xtc_proc.h"
 #include "os_tuning.h"
@@ -588,7 +589,7 @@ static int
 __drain_request(void)
 {
 	int armed;
-	(void)pthread_mutex_lock(&g_sig_lock);
+	(void)__xtc_mtx_lock(&g_sig_lock);
 	armed = g_sig_app != NULL;
 	if (armed) {
 		xtc_atomic_store_i32(&g_sig_req, 1, xtc_mo_release);
@@ -596,7 +597,7 @@ __drain_request(void)
 		 * byte only leaves the watcher to its 50 ms poll. */
 		(void)xtc_send(g_sig_watcher, "", 1);
 	}
-	(void)pthread_mutex_unlock(&g_sig_lock);
+	(void)__xtc_mtx_unlock(&g_sig_lock);
 	return armed;
 }
 
@@ -608,10 +609,10 @@ __drain_sigterm(int sig)
 {
 	(void)sig;
 	(void)__drain_request();
-	(void)pthread_mutex_lock(&g_sig_lock);
+	(void)__xtc_mtx_lock(&g_sig_lock);
 	if (g_sig_app != NULL)
 		(void)signal(SIGTERM, __drain_sigterm);
-	(void)pthread_mutex_unlock(&g_sig_lock);
+	(void)__xtc_mtx_unlock(&g_sig_lock);
 }
 
 /*
@@ -811,7 +812,7 @@ xtc_app_drain_on_signal(xtc_app_t *a, int64_t drain_ns, int64_t force_ns,
 	    (!a->owns_loop && a->exec == NULL) ||
 	    (report != NULL && report->size < sizeof *report))
 		return XTC_E_INVAL;
-	(void)pthread_mutex_lock(&g_sig_lock);
+	(void)__xtc_mtx_lock(&g_sig_lock);
 	if (g_sig_app != NULL) { rc = XTC_E_INVAL; goto out; }
 #if !defined(_WIN32)
 	if (g_sig_pipe[0] < 0) {
@@ -846,7 +847,7 @@ xtc_app_drain_on_signal(xtc_app_t *a, int64_t drain_ns, int64_t force_ns,
 #endif
 	a->sig_armed = 1;
 out:
-	(void)pthread_mutex_unlock(&g_sig_lock);
+	(void)__xtc_mtx_unlock(&g_sig_lock);
 	return rc;
 }
 
@@ -856,9 +857,9 @@ xtc_app_destroy(xtc_app_t *a)
 	int joined = 1, idle;
 	if (a == NULL) return;
 	if (a->sig_armed) {
-		(void)pthread_mutex_lock(&g_sig_lock);
+		(void)__xtc_mtx_lock(&g_sig_lock);
 		__drain_disarm();
-		(void)pthread_mutex_unlock(&g_sig_lock);
+		(void)__xtc_mtx_unlock(&g_sig_lock);
 	}
 	/* The supervisor exits on its own fiber, so a join can end only
 	 * while a thread runs its loop.  When none does and the loop is the

@@ -26,6 +26,9 @@
  *   no_sigpipe   a kTLS connection whose peer vanished: writes return an
  *                error, the process (default SIGPIPE disposition) lives,
  *                including through xtc_net_close of the socket.
+ *   sni_callback the application's SNI callback runs outside the bracket
+ *                the kTLS calls hold: with SIGPIPE as the thread has it,
+ *                and a fault in it ends the one process, not the program.
  *
  * Certificates are generated at runtime and removed afterwards (see the
  * TLS test pattern in AGENTS.md).
@@ -50,8 +53,12 @@
 
 #include "munit.h"
 #include "xtc.h"
+#include "xtc_loop.h"
 #include "xtc_net.h"
+#include "xtc_proc.h"
+#include "xtc_recovery.h"
 #include "xtc_tls.h"
+#include "preempt_int.h"   /* __xtc_unsafe_depth */
 
 static char g_cert[256], g_key[256], g_file[256];
 
@@ -658,6 +665,117 @@ test_no_sigpipe(const MunitParameter p[], void *d)
 	return MUNIT_OK;
 }
 
+/* ---- sni_callback ---------------------------------------------------- */
+
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define KTLS_SANITIZER 1           /* it owns SIGSEGV: no fault then */
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define KTLS_SANITIZER 1
+#endif
+#endif
+
+static xtc_loop_t *g_sni_loop;
+static int g_sni_depth, g_sni_pipe, g_sni_kind, g_sni_nosys;
+
+static xtc_tls_ctx_t *
+sni_faults(xtc_tls_t *tls, const char *name, void *user)
+{
+	sigset_t mask;
+
+	(void)tls;
+	(void)name;
+	(void)user;
+	g_sni_depth = __xtc_unsafe_depth();
+	(void)pthread_sigmask(SIG_SETMASK, NULL, &mask);
+	g_sni_pipe = sigismember(&mask, SIGPIPE);
+#if !defined(KTLS_SANITIZER)
+	{
+		volatile uintptr_t addr = 0x10;
+		*(volatile int *)addr = 1;
+	}
+#endif
+	return NULL;
+}
+
+static void
+sni_server(void *arg)
+{
+	int *sv = arg;
+	xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+	xtc_tls_ctx_t *ctx = NULL;
+	xtc_tls_t *tls = NULL;
+	sigset_t pipe;
+
+	(void)sigemptyset(&pipe);
+	(void)sigaddset(&pipe, SIGPIPE);
+	(void)pthread_sigmask(SIG_UNBLOCK, &pipe, NULL);
+	o.cert_file = g_cert;
+	o.key_file = g_key;
+	munit_assert_int(xtc_tls_ctx_create(XTC_TLS_SERVER, &o, &ctx), ==,
+	    XTC_OK);
+	munit_assert_int(xtc_tls_create(ctx, sv[0], &tls), ==, XTC_OK);
+	if (xtc_tls_ctx_set_sni_cb(ctx, sni_faults, NULL) != XTC_OK ||
+	    xtc_tls_enable_ktls(tls) != XTC_OK)
+		g_sni_nosys = 1;
+	else
+		(void)drive(tls, sv[0], xtc_tls_handshake);
+	xtc_tls_destroy(tls);
+	xtc_tls_ctx_destroy(ctx);
+}
+
+static void
+sni_watcher(void *arg)
+{
+	xtc_down_info_t di = XTC_DOWN_INFO_INIT;
+	void *m;
+	size_t n;
+
+	munit_assert_int(xtc_proc_spawn_monitor(g_sni_loop, sni_server, arg,
+	    NULL, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_recv(&m, &n, XTC_FOREVER), ==, XTC_OK);
+	munit_assert_int(xtc_down_info(m, n, &di), ==, XTC_OK);
+	xtc_free(m);
+	g_sni_kind = (int)di.kind;
+}
+
+static MunitResult
+test_sni_callback(const MunitParameter p[], void *d)
+{
+	xtc_tls_opts_t o = XTC_TLS_OPTS_INIT;
+	xtc_tls_ctx_t *ctx = NULL;
+	struct rt_args a;
+	pthread_t th;
+	int sv[2];
+	(void)p; (void)d;
+
+	if (xtc_tls_ctx_create(XTC_TLS_CLIENT, &o, &ctx) != XTC_OK)
+		return MUNIT_SKIP;                       /* --with-tls=none */
+	xtc_tls_ctx_destroy(ctx);
+	g_sni_depth = g_sni_pipe = g_sni_kind = -1;
+	g_sni_nosys = 0;
+	munit_assert_int(xtc_fault_guard_install(), ==, XTC_OK);
+	munit_assert_int(tcp_pair(sv), ==, 0);
+	a.fd = sv[1];
+	munit_assert_int(pthread_create(&th, NULL, vanish_client, &a), ==, 0);
+	munit_assert_int(xtc_loop_create(&g_sni_loop), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(g_sni_loop, sni_watcher, sv, NULL,
+	    NULL), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(g_sni_loop), ==, XTC_OK);
+	xtc_loop_destroy(g_sni_loop);
+	(void)close(sv[0]);                          /* the client ends */
+	(void)pthread_join(th, NULL);
+	if (g_sni_nosys)
+		return MUNIT_SKIP;
+	munit_assert_int(g_sni_depth, ==, 0);
+	munit_assert_int(g_sni_pipe, ==, 0);
+	munit_assert_int(__xtc_unsafe_depth(), ==, 0);
+#if !defined(KTLS_SANITIZER)
+	munit_assert_int(g_sni_kind, ==, XTC_DOWN_KIND_SIGNAL);
+#endif
+	return MUNIT_OK;
+}
+
 static void *
 suite_setup(const MunitParameter params[], void *user)
 {
@@ -679,6 +797,7 @@ static MunitTest tests[] = {
 	{ "/roundtrip", test_roundtrip, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/declined", test_declined, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/no_sigpipe", test_no_sigpipe, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/sni_callback", test_sni_callback, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ NULL, NULL, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL }
 };
 static const MunitSuite suite = {

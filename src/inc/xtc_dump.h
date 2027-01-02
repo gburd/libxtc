@@ -29,10 +29,12 @@
  *	XTC_ASSERT in normal context.  From the fatal-signal handler the
  *	backtrace comes first and is async-signal-safe (but for FreeBSD's
  *	unwinder in gcc-built frames, see xtc_dump(3)); the proc/loop walk
- *	is attempted best-effort.  It allocates and takes locks, so if the
- *	faulting thread held the allocator's lock or a loop lock the handler
- *	blocks in it after the backtrace: no re-raise, no core, and the
- *	process stays until it is killed.  See xtc_dump(3).
+ *	is attempted best-effort.  It allocates and takes locks.  A fault
+ *	inside one of libxtc's locks or its allocator gets a walk that does
+ *	neither, and leaves out what is locked.  But a fault in the
+ *	application's own call to malloc or free blocks the handler in the
+ *	walk, after the backtrace: no re-raise, no core, and the process
+ *	stays until it is killed.  See xtc_dump(3).
  */
 
 #ifndef XTC_DUMP_H
