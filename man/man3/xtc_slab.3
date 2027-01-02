@@ -74,11 +74,29 @@ of recently-freed objects.  Allocs hit the magazine
 on miss the cache lock is taken and the magazine is refilled
 from a partial chunk.  Frees push to the magazine; when full,
 the magazine spills back to the cache under lock.
+A thread that exits gives the objects in its magazines back to their
+caches.
 .Pp
 .Sy Constructor / destructor :
-optional callbacks run once per object lifetime.  Constructor on
-the first time an object is pulled from a slot; destructor at
-cache destroy or chunk reap.
+optional callbacks.
+The constructor runs on every
+.Fn xtc_slab_alloc ,
+on memory whose contents are undefined.
+If it returns anything but
+.Dv XTC_OK ,
+the alloc returns
+.Dv NULL
+and the destructor does not run for that object.
+The destructor runs on every
+.Fn xtc_slab_free .
+.Fn xtc_slab_destroy
+runs it once on each object of a process-local cache that is still
+allocated, in no order, and leaves the object's contents alone before
+that.
+A destructor must not free another object of the same cache: at destroy
+that one may have been destroyed already, and its destructor would run
+twice.
+A reap runs neither.
 .Pp
 .Sy Storage modes:
 .Bl -tag -width "XTC_SLAB_PROCESS_LOCAL" -offset indent
@@ -158,6 +176,11 @@ writes at most
 .Fa out->size
 bytes; initialize the stats with
 .Dv XTC_SLAB_STATS_INIT .
+.Pp
+.Fn xtc_slab_destroy
+frees the cache and every chunk, so every object still held is gone.
+No other thread may be in a call on the cache or make one later.
+Threads that used the cache may live on and use other caches.
 .Pp
 .Fn xtc_slab_alloc
 returns a fresh object pointer or NULL on OOM.
