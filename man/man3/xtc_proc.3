@@ -453,6 +453,14 @@ An earlier release reported
 for every bit-less wake whenever a timeout had merely been SUPPLIED,
 which made an explicit wake indistinguishable from an expiry.
 .Pp
+On a busy loop a wait can end with
+.Dv XTC_E_AGAIN
+.Pq its timeout
+although
+.Fa fd
+became ready in time, because due timers can fire before every ready fd
+has been taken: try the operation once more before treating it as failed.
+.Pp
 A kill delivered while the proc is parked here ends the park and
 unwinds the fiber, and the park's scheduler resources
 .Pq the fd registration and the timeout timer
