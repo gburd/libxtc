@@ -23,8 +23,9 @@
  *           time per run and yields, for ever: its loop's run queue
  *           never drains.  A scheduled readiness and a sleep must each
  *           be served when the run they came due in ends, or, where runs
- *           are shorter than the loop's 1 ms bound, within that bound
- *           and one run.
+ *           are shorter than the 1 ms after which a yield makes the loop
+ *           poll, within the 64 runs after which it polls anyway and the
+ *           one already queued ahead of what that poll wakes.
  *   SERVED  (a run of its own, one loop) 64 connections that are always
  *           ready, each served for a seeded time, and no proc yields.  A
  *           due timer, and a message and its reply, must wait for about
@@ -38,8 +39,8 @@
  *                         take, so BUSY is served up to 64 runs late.
  *  311 POLL_AFTER_REQUEUE the computing proc runs once more before what
  *                         the poll woke.
- *  313 POLL_PILES_UP      the loop polls by time although the last poll's
- *                         work is still queued, so SERVED waits for all.
+ *  313 POLL_UNYIELDED     the loop polls after a long run that did not
+ *                         yield too, so SERVED waits for most of them.
  *
  * Usage: test_sim_fd_ready [base [count]]
  */
@@ -285,11 +286,11 @@ busy_one(uint64_t seed, uint64_t *out)
 	int rc;
 
 	memset(&g_b, 0, sizeof g_b);
-	/* 20 us to 10 ms, as many below the loop's 1 ms bound as above. */
+	/* 20 us to 10 ms, as many below the loop's 1 ms as above. */
 	g_b.run_ns = (seed & 1) ? (int64_t)(1 + (seed >> 8) % 10) * MS :
 	    (int64_t)(20 + (seed >> 8) % 900) * 1000;
 	g_b.left = 2;
-	bound = g_b.run_ns >= MS ? g_b.run_ns : MS + g_b.run_ns;
+	bound = g_b.run_ns >= MS ? g_b.run_ns : 65 * g_b.run_ns;
 	if (pipe(g_b.fd) != 0)
 		return 1;
 	if (xtc_exec_create(&(xtc_exec_opts_t){
@@ -413,9 +414,8 @@ served_one(uint64_t seed, uint64_t *out)
 	int i, rc;
 
 	memset(&g_s, 0, sizeof g_s);
-	/* 100 us to 2 ms, on both sides of the loop's 1 ms bound.  (A poll's
-	 * 16 events take less than that bound when shorter, and then nothing
-	 * can pile up.)  Mixed, so that small seeds differ too. */
+	/* 100 us to 2 ms, on both sides of the 1 ms after which a yield
+	 * makes the loop poll.  Mixed, so that small seeds differ too. */
 	g_s.run_ns = (int64_t)(100 +
 	    ((seed * 0x9E3779B97F4A7C15ull) >> 40) % 1900) * 1000;
 	g_s.left = 2;

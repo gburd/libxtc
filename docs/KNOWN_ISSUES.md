@@ -1194,107 +1194,95 @@ then the loop polled after every 64 runs, however long those took: 64
 runs of 10 ms are 0.64 s.  What the poll woke also waited behind the
 computing fiber, which had been queued again before the poll.
 
-After a run of 1 ms or more that ends in a yield, the loop now fires its
-due timers and takes in wakes from other threads before it queues that
-fiber again.  It also takes ready fds and completions then: up to 256 if
-the fiber's run before that one was long and yielded too, so that it
-seems to go on computing, and else 16.  Otherwise the loop still polls
-after 64 runs, and once about 1 ms has passed also as soon as every task
-that was queued at the last poll has had its turn.  While tasks from the
-last poll still wait, a long run brings no more events, or 16 if the run
-before it was long too and fewer than 16 tasks wait.
+After a run of 1 ms or more that ends in a yield, the loop now polls at
+once, before it queues that fiber again: it fires its due timers, takes
+in the wakes of other threads, and takes ready fds and completions, 16
+of them, or up to 256 if the fiber's run before that one was long and
+yielded too.  It takes no more events before it has made as many runs as
+the last poll returned events.  On io_uring it also submits what is
+queued before the fiber runs again.  In every other case the loop polls
+as it always did, after 64 runs, so nothing changes on a loop where no
+fiber yields after a long run.
 
-It waits for that turn so that a loop which is merely busy keeps its
-order.  A poll that comes while earlier events are still being served
-adds more of them than were done since, and then every due timer and
-every message waits for each connection that has a request.  Where no
-fiber yields, both are as before: beside 200 connections that always
-have a request of 100 us waiting, a 1 ms sleep ends 0.6 ms late on
-average and a message with its reply takes 0.01 ms.  Where requests
-yield it is not quite so; see below.
+Measured on one loop, on an x86-64 Linux host, before and after:
 
-On io_uring a request queued for the next poll is now submitted before
-the computing fiber runs again; it would have sat through that run and
-completed during the one after.  Measured on one loop, on an x86-64
-Linux host, before and after:
+| beside one fiber that yields every | 10 ms | 1 ms |
+|---|---|---|
+| 8 kB writes per second, io_uring | 1.8, 99 | 16, 977 |
+| 8 kB writes per second, epoll | 50, 99 | 499, 985 |
+| kill of the writer to its DOWN, io_uring, ms | 620, 10 | |
+| a 1 ms sleep ends late by at most, ms | 629, 9 | 62, 0 |
+| a ready socket is served after at most, ms | 626, 10 | |
 
-| beside a fiber that yields every | 10 ms | 1 ms | 100 us |
+A yield between two fibers that do nothing else takes 4 ns more on
+io_uring and 3 on epoll (6 and 4%, about 68 ns before; median of six
+code layouts), and 3% more with a yield budget set.  A loop that never
+yields does not read the clock for this, and its runs take the same
+time.
+
+What gets worse.  On a saturated loop whose requests compute for long
+and yield, messages between its procs wait longer than before, and so do
+sleeps if every request does so.  Before, such a loop polled only when
+its queue was empty or after 64 runs, so a message found few tasks ahead
+of it and ready connections waited instead.  Means in ms, before and
+after, on io_uring; on epoll the first two rows are the same and the
+mixed ones similar:
+
+| load on one loop | message and reply | 1 ms sleep late | what is gained |
 |---|---|---|---|
-| 8 kB writes per second, io_uring | 2, 99 | 16, 997 | |
-| 8 kB writes per second, epoll | 50 to 100, 100 | 499, 998 | |
-| kill of the writer to its DOWN, io_uring, ms | 620, 10 | 62, 1.0 | |
-| a 1 ms sleep ends late by at most, ms | 629, 9.0 | 62, 0.0 | 5.3, 0.9 |
-| a ready socket is served after at most, ms | 626, 10 | 59, 1.0 | 6.3, 1.0 |
+| 200 connections, each request 2 x 2 ms with a yield | 0.45, 337 | 62, 181 | a request waits 765, 575 |
+| 200 connections, each request 3 x 1.5 ms, two yields | 4, 492 | 72, 275 | a request waits 845, 299 |
+| 50 connections, each request 10 ms and a yield | 225, 318 | 279, 278 | |
+| 200 connections, each request 10 ms and a yield | 560, 1741 | 990, 990 | |
+| 195 short requests, 5 of 10 x 10 ms | 21, 118 | 59, 59 | short ones per second 912, 2668 |
+| 40 short requests, 10 of 10 x 10 ms | 39, 156 | 245, 98 | short ones per second 138, 368 |
+| 48 short requests, 2 of 10 x 10 ms | 2.0, 22 | 69, 17 | short ones per second 390, 1904 |
+| 48 short requests with a file read and write, 2 of 5 x 10 ms | 0.04, 29 | 97, 19 | short ones per second 10, 46 |
+| 200 short requests beside a fiber that never ends | 26, 44 | 80, 18 | short ones per second 1123, 4514 |
 
-The cost is a clock read after every run while some runs are long, and
-one every 8 runs while all are short.  A yield between two fibers that
-do nothing else takes 4 ns more (6%, about 68 ns before; median of six
-code layouts), and as much with a yield budget set (4%, about 93 ns
-before).  A run of 180 ns grows by 2 to 3%.  Where the system has no
-cheaper coarse clock (everywhere but Linux) a yield costs more: 8% for
-an earlier version of this change, on Linux with the coarse clock left
-out.
+A short request computes 100 us.  In the rows with short and long
+requests the long ones take up to 35% more time, and where every request
+computes 10 ms the loop completes 13 to 21% fewer.  A fiber that
+computes gives way to a steady stream of events: beside 200 connections
+that always had a byte in flight it kept 97% of the CPU with 10 ms runs,
+and with 1 ms runs 80% on io_uring and 74% on epoll, where it had 99.8%.
 
 What remains.  A run is never interrupted, so each file operation still
 takes one run of the computing fiber, or one of each when there are
-several.  At the rates measured, 10,000 writes take 100 s beside one
-fiber with 10 ms runs (of 8 kB or of 128 kB alike) and 400 s beside
-four.  When runs turn from short to long the first poll can come up to 8
-runs late, and on Linux a kernel tick on top: 70 ms in the worst case
-seen with 10 ms runs (200 ms before), 9 ms with 1 ms runs, and 5 ms with
-200 us runs on a kernel with a 4 ms tick.  With a yield budget it comes
-at most one run late.  A fiber that computes now gives way to a steady
-stream of events, so its share of the CPU can fall: beside 200
-connections that always had a byte in flight it kept 97% with 10 ms
-runs, and with 1 ms runs 60 to 80% on io_uring and 55 to 75% on epoll,
-where it had 99.8%.  In return those connections get one batch of 16
-events for each of its runs when a request takes 100 us: 1,430 requests
-per second beside 10 ms runs, where they had 270.  And pinned and
-migratable fibers still delay each other; see the next entry.
+several: 10,000 writes take 100 s beside one fiber with 10 ms runs and
+400 s beside four.  When runs turn from short to long the first poll can
+come 9 runs late: 90 ms in the worst case seen with 10 ms runs (200 ms
+before), and 20 ms with a yield budget.  Two cases are as they were.
+Fibers that yield after runs just under 1 ms can hold I/O and timers for
+64 of them, at most 64 ms.  And two procs that only message each other
+and compute 10 ms for each message, without a yield, keep the queue from
+being empty and hold timers for 64 runs.  Pinned and migratable fibers
+still delay each other; see the next entry.
 
-Also left: on a saturated loop whose requests yield, messages wait
-longer than before.  Each row has 200 connections that always have a
-request waiting, a 1 ms sleeper, and two procs that message; mean and
-99th percentile in ms, before and after:
-
-| requests | message and reply | sleep ends late by |
-|---|---|---|
-| 100 us, no yield | 0.0 / 0.0, 0.0 / 0.0 | 0.6 / 0.6, 0.6 / 0.6 |
-| 2% compute 5 ms and yield once | 0.0 / 0.0, 0.8 / 12 | 2.4 / 11, 2.4 / 11 |
-| 0.5% compute 10 ms and yield once | 0.0 / 0.0, 0.2 / 3.4 | 1.5 / 11, 1.5 / 11 |
-| each 2 x 100 us, one yield | 0.0 / 0.0, 4.9 / 5.0 | 2.2 / 2.3, 2.2 / 2.4 |
-| each 2 x 2 ms, one yield | 0.2 / 0.0, 110 / 128 | 62 / 63, 53 / 63 |
-| each 3 x 1.5 ms, two yields | 2.1 / 48, 259 / 593 | 72 / 83, 143 / 300 |
-
-Before, such a loop polled only when its queue was empty, so a message
-found few tasks ahead of it, and ready connections waited instead.  And
-32 fibers that each wait for a byte, beside one fiber with 10 ms runs
-and 200 busy connections, get it after 70 ms on average on io_uring and
-89 ms on epoll (1.7 and 1.2 s before).
-
-A loop with migratable fibers only, one with scheduling classes,
-preemption ticks, involuntary preemption, and a build with
-`--enable-sched-policy` were starved in the same way and are served in
-the same way now (each run on io_uring and on epoll).  A program that
-worked around the defect by waiting on an fd that is always ready,
-instead of calling `xtc_yield`, should stop: beside one such fiber on
-io_uring, writes and socket round trips get half of what they get beside
-one that yields.
+A loop with migratable fibers only, preemption ticks, involuntary
+preemption, and a build with `--enable-sched-policy` were starved in the
+same way and are served now (each run on io_uring and on epoll).  A
+program that waits on an fd that is always ready, instead of calling
+`xtc_yield`, parks and does not yield, so this change does not touch it.
+That remains the better way to give up the loop where many short
+requests run beside a few that compute: in the rows with 195 and 48
+short requests above it gives 2,820 and 1,990 of them per second, and a
+message waits 0.15 and 0 ms.  `xtc_yield` is the better way beside file
+I/O.
 
 `test_aio` `/busy_runs` counts the runs that ten writes and ten sleeps
 take beside 10 ms runs, with and without a yield budget.  Before the fix
 the sleeps took 605 on io_uring and 604 on epoll, against a bound of 30;
 now they take 10 or 11.  `/busy_wide` counts them for what one poll has
 to take in at once: a wake from a plain thread, 80 pipes, and four
-direct writes.  `/busy_served_timer`, `/busy_served_msg`,
-`/busy_served_yield`, and `/busy_served_hog` count the requests that a
-due timer, or a message with its reply, waits for on a busy loop, and
-`/busy_echo` the runs until a byte is served in two cases that have a
-rule of their own.  `test_sim_fd_ready` checks under the simulator that
-neither a fiber that computes nor a busy loop holds an fd, a timer, or a
-message (planted bugs 310, 311, and 313).  No other simulator test's
-output changed.  The releases of lts/2.9 and lts/2.1 up to 2.9.1 and
-2.1.15 have the same defect.
+direct writes.  `/busy_served_timer`, `/busy_served_msg`, and
+`/busy_served_yield` count the requests that a due timer, or a message
+with its reply, waits for on a busy loop, one case with another thread
+that sends.  `test_sim_fd_ready` checks under the simulator that a fiber
+that computes does not hold an fd or a timer, and that a busy loop
+without yields does not hold a timer or a message (planted bugs 310,
+311, and 313).  No other simulator test's output changed.  The releases
+of lts/2.9 and lts/2.1 up to 2.9.1 and 2.1.15 have the same defect.
 
 ## OPEN: a pinned fiber that computes delays migratable fibers on its loop, and the reverse
 
@@ -1311,11 +1299,11 @@ executor of one loop, ended late by, at the median and at most:
 | one pinned, the other migratable | 54 to 69, 100 to 110 |
 
 The turns are as old as the two queues, and keep either kind from
-starving the other.  The bound on the time between polls (the entry
-above) does not help here: the fibers have been woken, and wait in their
-queue.  A program avoids it by keeping the fibers of a loop that
-computes of one kind; procs are pinned unless
-`xtc_proc_opts_t.migratable` is set.  lts/2.9 and lts/2.1 are the same.
+starving the other.  The poll after a long run (the entry above) does
+not help here: the fibers have been woken, and wait in their queue.  A
+program avoids it by keeping the fibers of a loop that computes of one
+kind; procs are pinned unless `xtc_proc_opts_t.migratable` is set.
+lts/2.9 and lts/2.1 are the same.
 
 ## FIXED (main): an idle loop looked for work to steal when there was none
 

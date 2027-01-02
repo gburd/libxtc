@@ -107,13 +107,11 @@ its waker fires or the timer / fd it parked on becomes ready.
 .El
 .Pp
 The loop polls for I/O and fires due timers when its run queue is empty.
-While tasks keep it busy it does so after 64 runs, or, once about 1 ms has
-passed, as soon as every task that was queued at the last poll has had
-its turn.
-After a run of 1 ms or more that ends in a yield it fires due timers and
-takes in wakes from other threads at once, and it takes ready fds and
-completions too, unless tasks from the last poll still wait
-.Pq 16 or more, if the task's run before that one was long as well .
+While tasks keep it busy it does so after 64 runs, and at once after a
+run of 1 ms or more that ends in a yield.
+It then fires due timers, takes in the wakes of other threads, and takes
+ready fds and completions; but it takes no more of those before it has
+made as many runs as the last poll returned events.
 It never interrupts a run, so a completed file operation, a ready fd, or
 a due timer waits for the run that is in progress, and then for the
 tasks already queued ahead of the one it wakes.
@@ -127,15 +125,12 @@ such fibers a file operation takes four runs.
 A process that makes many small file operations in a row pays that for
 each: fewer and larger ones are faster there.
 .Pp
-The time is looked at after every run while some runs are long, and
-every 8 runs while all are short, on Linux with a clock that advances
-once a kernel tick, so the first poll after runs turn from short to long
-can come up to 8 runs and a tick
-.Pq 1 to 10 ms
-late.
+While yields come fast the time is looked at after every eighth, so when
+runs turn from short to long the first such poll can come 9 runs late.
 With a yield budget
 .Pq Fn xtc_loop_set_yield_budget , Xr xtc_async 3
 it comes at most one run late.
+A task that computes and then parks does not make the loop poll.
 .Sh LIFECYCLE
 .Fn xtc_loop_create
 allocates a fresh loop with no spawned tasks.  Each loop owns a
