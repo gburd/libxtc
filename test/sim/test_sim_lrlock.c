@@ -18,29 +18,28 @@
 /*
  * DST coverage of the Left-Right lock (src/ptc/lock_lr.c): wait-free
  * reads over two side-by-side copies with an atomic read_idx, and a
- * single mutex-serialized writer that mutates the stale copy then
- * publishes with a pointer swap.  The primitive is NON-blocking (a
- * reader never parks; a writer takes a plain mutex over a short
- * section), so it is sim-safe as-is -- NO shim.  The seeded scheduler
- * owns the reader-vs-reader and reader-vs-writer interleaving.
+ * single serialized writer that mutates the stale copy then publishes
+ * with a pointer swap.  Both of the writer's waits give the loop back
+ * (for another writer it parks, for the readers it yields), so it is
+ * sim-safe as-is -- NO shim.  The seeded scheduler owns the
+ * reader-vs-reader, writer-vs-writer, and reader-vs-writer interleaving.
  *
- * Reader-slot note: lrlock reader slots are per-OS-thread (a __thread
- * cache), so under the single-thread sim every fiber shares one slot.
- * The read-side (read_begin .. read_end) must therefore NOT span a
- * yield -- a fiber completes a full read-side before returning to the
- * scheduler, so no two fibers ever occupy the shared slot at once
- * (cooperative single-thread execution).  This is the correct sim
- * usage; it exercises the pointer-swap publish + apply/sync
- * determinism + the no-torn-read guarantee at scheduling-boundary
- * granularity, which is exactly what the sim models.
+ * Half of the readers yield in the middle of their read section, so a
+ * publish finds readers still in, waits for them, and meets the other
+ * writer meanwhile.  Reader slots are per-OS-thread (a __thread cache),
+ * so under the single-thread sim every fiber shares one slot, and
+ * overlapping read sections nest in it: a publish waits until the last
+ * of them ends, which is stricter than production but never unsafe.
  *
  * Protected data: a pair {hi, lo, sum} the writer always updates
  * TOGETHER on the stale copy before publishing.  A reader takes a
  * consistent snapshot and asserts hi == lo and sum == hi + lo -- a
  * torn publish (a swap exposing a half-updated copy) would break it.
  *
- * INVARIANTS: (a) quiescence (rc == XTC_OK), (b) no reader ever
- * observes a torn value (hi != lo or sum mismatch), (c) the sequence
+ * INVARIANTS: (a) quiescence (rc == XTC_OK), which also says that no
+ * writer yields holding an internal lock (the sim's own check), (b) no
+ * reader ever observes a torn value (hi != lo or sum mismatch), or one
+ * that changed under it while it yielded, (c) the sequence
  * of observed values REPLAYS byte-identically from the seed (an
  * order-sensitive fold + sim state hash), (d) a different seed reorders
  * but stays consistent.  Footprint tiny (few fibers, one lrlock).
@@ -98,14 +97,16 @@ lr_reader(void *arg)
 
 	for (it = 0; it < ITERS; it++) {
 		const struct payload *p;
-		/* Full read-side, NO yield inside it (see the slot note). */
 		p = xtc_lrlock_read_begin(g_lr);
 		if (p == NULL) {
 			atomic_fetch_add_explicit(&g_no_slot, 1,
 			    memory_order_relaxed);
 		} else {
 			long hi = p->hi, lo = p->lo, sum = p->sum;
-			if (hi != lo || sum != hi + lo)
+			if (id % 2 == 0)
+				xtc_yield();
+			if (hi != lo || sum != hi + lo || p->hi != hi ||
+			    p->lo != lo || p->sum != sum)
 				atomic_fetch_add_explicit(&g_torn, 1,
 				    memory_order_relaxed);
 			fold(hi + (long)id);
@@ -124,9 +125,9 @@ lr_writer(void *arg)
 
 	for (it = 0; it < ITERS; it++) {
 		long base = (long)((id + 1) * 1000 + it);
-		/* apply_op updates the stale copy atomically w.r.t. readers;
-		 * publish swaps the read_idx.  No reader is mid-read-side
-		 * across this (they never yield inside one). */
+		/* apply_op updates the stale copy, which no reader is on;
+		 * publish swaps the read_idx and waits for the readers still
+		 * on the other. */
 		(void)xtc_lrlock_write_begin(g_lr);
 		xtc_lrlock_apply_op(g_lr, &base, sizeof base);
 		xtc_lrlock_publish(g_lr);

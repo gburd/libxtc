@@ -49,6 +49,255 @@ OpenSSL must have been built with large files too, as Debian's is.
 both sides of 4 GiB; on the 32-bit build they fail without the change
 and pass with it.  On a 64-bit host they passed before.
 
+## OPEN: a large local array on a fiber can write into another fiber's stack
+
+**Status:** open on this line, with a compiler flag that closes it; main has
+a wider guard after 2026.12.31.
+
+Below each fiber's stack libxtc keeps one page that no one may touch, so
+that an overflow faults.  A compiler does not by default touch every page
+of a large frame, so a function whose array is larger than what is left
+of the stack and that page uses memory beyond it, which usually is the
+next fiber's stack, and nothing faults.  Found in a review of the whole
+library; every release has it.
+
+Measured on Linux with 2.1.15 and the default 64 KiB stack: of eight sizes
+from 66,000 to 200,000 bytes, only the smallest faulted, and a 71,000-byte
+array of which only the low end was used overwrote 64 bytes of another
+fiber's array.
+
+Build the code that runs on fibers with `-fstack-clash-protection`: with
+it, all eight sizes faulted.  The guide (Sharp edges) and `xtc_async(3)`
+say which compilers have it.  The largest frame in the library itself is
+8,400 bytes, and three are over a page, so build libxtc with the flag too
+if its calls run near the end of a stack.
+Windows is not affected, because its compilers touch every page.
+
+## FIXED (2.1.16): a fault raised under one of libxtc's own locks was contained, and the lock stayed held
+
+The fault guard (`xtc_fault_guard_install`) unwinds a process that
+faults, unless it is in a critical section.  It did not ask whether the
+fault came while the thread held one of the library's own locks.  Such a
+fault was contained, the supervisor got its DOWN, and the lock stayed
+held, so the next process that needed it blocked its loop for good.  An
+application meets it in a callback that runs under a lock (the visitor of
+`xtc_reg_members`, a process-dictionary destructor, a
+`xtc_cfg` validator, an allocator hook) and in a fault inside the
+allocator.  Found in a review of the whole library.  Every release with
+the guard through 2.1.15 has it.
+
+Measured on 2.1.15: with a fault in an allocator hook that holds a mutex,
+the next allocation never returned.
+
+Such a fault now goes the way of one in a critical section: to the crash
+handler or whatever action the guard displaced, and then it ends the
+process.  This is a change of behaviour.  A fault that used to be
+"contained" there ends the process, and a supervisor of processes, not of
+fibers, has to restart it.  `xtc_proc(3)` lists the callbacks.
+
+The guard reads the count of held locks that the preemption timer has
+always used, and seven places did not count: `xtc_aligned_alloc` and
+`xtc_aligned_free`, the log drain (whose sink is the application's), the
+shared-memory slab's free list, `xtc_app_drain_on_signal`'s lock, the
+illumos AIO submission lock, and the environment lock on Windows.  They
+count now, which also keeps the preemption timer from stopping a fiber
+that holds one of them.
+
+The crash handler had to follow: its listing of the loops and processes
+takes those same locks.  After such a fault it now makes one that
+allocates nothing and waits on no lock, and says what it left out, so the
+process ends and leaves a core.
+
+`test_proc` `/m8/proc/fault_escalate` faults in a registry visitor, in
+`xtc_malloc`, and in `xtc_aligned_alloc`; `test_dump`
+`/dump/library_lock_held` checks the dump (on the old code it never
+ends); `test_unsafe_depth` checks the count in all six allocator hooks;
+and `test_sim_down_kind` checks under the simulator that the process ends
+(planted as 299).
+
+## FIXED (2.1.16): a second `xtc_lrlock` writer on a loop could block the loop for good
+
+`xtc_lrlock_publish` waits for the readers that are still in, and in a
+fiber it waits by giving the loop back.  The writer held a
+`pthread_mutex_t` meanwhile.  A second writer on the same loop then
+blocked the loop's thread on that mutex, the first one never ran again to
+see that the readers had left, and the loop was gone for good.  Two more
+things followed from the same mutex: a process killed while it waited left
+the lock held, and a migratable one that moved to another loop unlocked
+the mutex on a thread that had not locked it, which POSIX leaves
+undefined.
+
+Found while fixing the faults of the entry on libxtc's own locks.
+Measured on 2.1.15: with a reader that leaves after 100 ms and two writers
+on one loop, the loop never ran again.
+
+The writer's lock is now an `xtc_amutex`: a fiber parks for it, and a
+plain thread blocks.  From `xtc_lrlock_write_begin` to
+`xtc_lrlock_write_end` the writer's process is in a critical section, so a
+fault there is no longer contained and ends the program, and a kill waits
+until the lock is released.  A fault or a kill there used to leave the
+lock held.  Both are the process's own and say nothing about its
+neighbours.  A write with no reader and no other writer went from 65 to
+103 ns on a 32-CPU x86-64 host; reads are unchanged.
+`xtc_proc_critical_enter` and `xtc_proc_critical_leave`, which now look
+the running process up as `xtc_mask_enter` does, went from 6.8 to 8.1 ns
+for the pair.
+
+`test_lrlock` has two writers on one loop, a fault and a kill beside a
+waiting writer, and a writer that migrates while it waits.
+`test_sim_lrlock`'s readers now yield inside their read sections, which
+none did, so its writers wait; the simulator refuses a run in which a
+fiber yields holding an internal lock (planted as 300).
+
+## FIXED (2.1.16): `xtc_monitor` and `xtc_link` could return `XTC_OK` and never report the death
+
+`xtc_monitor` and `xtc_link` looked the target up, and then put an entry
+on the target's list.  A target on another loop that exited between the
+two had no list left to put it on.  The entry was dropped, the call
+returned `XTC_OK`, and no DOWN or EXIT ever came, so a caller that waited
+for one without a timeout waited for good.  Found in a review of the
+whole library; every 2.1 release through 2.1.15 has it.
+
+Measured on a 32-CPU Linux host with 2.1.15, with a target that exits at
+a random moment around the call: 120 of 20,000 deaths lost by
+`xtc_monitor`, and 167 of 20,000 by `xtc_link`.
+
+The registry was hit through the same call.  A name registered with
+`xtc_reg_register_mon` is dropped when the reaper gets the DOWN for its
+process, so a DOWN that never came left the name of a dead process in
+the registry (288 of 100,000), and a restarted server was refused its
+own name.
+
+`xtc_proc_spawn_monitor` and `xtc_proc_spawn_link` make the relationship
+before the child can run, so the child's exit was always reported.  The
+caller's was not, if it called `xtc_proc_spawn_link` in an at-exit
+callback of its own (`xtc_proc_at_exit`), and the same held for
+`xtc_link` there: both returned `XTC_OK`, and the other process never
+heard of the caller's exit, which was about to come.
+
+Now the one test that counts is the one made under the target's table
+lock as the entry goes on its list: whether the target's exit has still to
+report to that list.  If it has reported already, `xtc_monitor` sends the
+caller the `XTC_DOWN_NOPROC` DOWN it has always sent for a target already
+gone, and `xtc_link` removes the caller's entry and returns
+`XTC_E_INVAL`, as it always did for one.  A failed allocation of the
+target's entry, or of that DOWN, is now `XTC_E_NOMEM` instead of
+`XTC_OK`.
+
+Change to note: a process that is running its at-exit callbacks has still
+to report, so it can link and monitor, and be linked and monitored.  A
+monitor taken then used to get `XTC_DOWN_NOPROC` at once, before the last
+messages those callbacks send, and while the process still held what they
+release.  It now gets the DOWN after them, with the real exit code.
+
+`test_proc_link_race` and `test_reg` race the exit with threads,
+`test_proc` `/m8/proc/proc_at_exit` links, spawns, and is monitored during
+an at-exit callback, `test_oom_sweep` fails each allocation, and
+`test_sim_composition` counts every DOWN and EXIT under the simulator
+(planted as 297 and 298).
+
+## FIXED (2.1.16): a process that outlived many links kept an entry for each
+
+A link is an entry on each of the two processes.  When one of them
+exited, the other's entry stayed until that one exited too, so a
+long-lived process that links many short-lived ones, or is linked by
+them, grew by an entry a link for as long as it ran.  Every release
+through 2.1.15 has it.  Found in a review of the next one.
+
+Measured: of 200,000 links, each ended by the other process's exit, the
+second half left 98 blocks with the allocator, and now leaves none.
+
+The two entries are now one block, and each process's next link clears
+out the ones whose other end is gone, once their number has doubled.
+Clearing an entry at the exit itself was tried first: it searches the
+list, and on main, for a process with 30,000 links, it took an exit from
+5 to 62 microseconds.  `test_proc_link_race` `/link_ended` counts the blocks.
+
+## OPEN: a monitor can leave an entry behind on a long-lived process
+
+**Status:** open on main, lts/2.9, and lts/2.1; documented, not fixed.
+
+A process that monitors another and exits first leaves its entry, 64
+bytes, on the target until the target exits.  200,000 short-lived watchers
+of one process, one after another: the second half left 195 blocks with
+the allocator.
+
+What to do today: let one long-lived process do the monitoring, and not a
+short-lived one for each question.  From 2.2 on a watcher can call
+`xtc_demonitor` before it exits; this line cannot add that symbol.
+
+## OPEN: an `xtc_lrlock` writer uses a whole CPU while it waits for a reader
+
+**Status:** open on main, lts/2.9, and lts/2.1; documented, not fixed.
+
+`xtc_lrlock_publish` waits until the readers that were in have left.  In
+a fiber it yields and looks again each time around its loop, and off one
+it calls `sched_yield`, so it polls.  Other work on the loop runs
+meanwhile, but a loop with nothing else to do does not sleep: 1.00 s of
+CPU for a reader that stayed 1.00 s.  The wait for another writer does
+not poll.
+
+Sleeping between looks would cure that and was tried: under contention it
+cut the writes to a quarter (about 1,000,000 to 240,000 in 5 s).  A wake
+from the last reader would be right, and costs something in
+`xtc_lrlock_read_end`, which is the path the lock exists for.  Keep read
+sections short; the lock is not for a reader that waits for I/O.
+
+## OPEN: a migratable process that yields inside an `xtc_lrlock` read can block every later writer
+
+**Status:** open on main, lts/2.9, and lts/2.1; documented, not fixed.
+
+The reader slot of `xtc_lrlock_read_begin` belongs to the thread.  A
+migratable process that yields between it and `xtc_lrlock_read_end`, and
+is moved to another loop there, ends the read on the wrong thread.  The
+slot of the first thread stays active, and the next `xtc_lrlock_publish`
+waits for ever.  Seen with 12 such readers on 4 loops, 8 to 12 of which
+moved.
+
+What to do today: do not yield inside a read, or do not make a process
+that does so migratable.  `xtc_lrlock(3)` says so now.
+
+## FIXED (2.1.16): under kTLS, a fault in the application's SNI callback would have ended the program
+
+The OpenSSL backend brackets each call that can write to the socket of a
+connection with `xtc_tls_enable_ktls`, to keep a `SIGPIPE` from it away
+from the application, and counts that as holding a lock.  The callback of
+`xtc_tls_ctx_set_sni_cb` ran inside the bracket.  Since a fault under a
+lock is no longer contained (above), a fault in it would have ended the
+program, and the client chooses the name that the callback reads.  No
+release has that.
+
+The callback now runs outside the bracket, as it always has without kTLS:
+a fault in it ends the one process, and it sees the thread's own signal
+mask.  `test_tls_ktls` `/sni_callback` checks all three.
+
+## FIXED (2.1.16): a crash with the allocator's lock held wrote no backtrace on Linux
+
+The crash handler `xtc_crash_handler_install` installs takes its C
+backtrace with `backtrace()` on glibc.  The first `backtrace()` call
+in a process loads libgcc_s with `dlopen`, and `dlopen` allocates.
+When that first call was the handler's, on a thread that held the
+allocator's lock, the handler waited for the lock for good: the dump
+ended at its banner, with no frame, and the process stayed until
+something else killed it.  Those are the crashes a backtrace is most
+wanted for: a fault inside `malloc` or `free` on a corrupted heap, and
+the `abort()` glibc makes from one of `free`'s own checks (a double
+free).  Every release with the crash handler through 2.1.15 had this.
+
+`xtc_crash_handler_install` now takes one backtrace itself before it
+installs the handler, so the library is loaded by then and the
+handler's capture allocates nothing.  `test_dump`
+`/dump/allocator_lock_held` frees a chunk twice in a process with two
+threads, so that glibc aborts inside `free` with the arena's lock held,
+and requires one line for each frame the dump counts.  It runs on glibc
+only, and not under a sanitizer, which has a `free` of its own.
+
+Not fixed: after the backtrace the handler lists the loops and the
+processes, which allocates and takes locks, and it can block there in the
+same way.  It has written its frames then, but the process neither exits
+nor leaves a core until something else ends it (`xtc_dump(3)`, SIGNAL
+SAFETY).
+
 ## FIXED (2.1.16), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a
@@ -871,6 +1120,7 @@ write and shutdown return `XTC_E_INTERNAL`, so the four backends agree on
 every build.  The new `test_tls_server /no_cert` checks it on each.
 
 ---
+
 ## FIXED (2.1.11): `xtc_ncpus` costs about 1 us on illumos, not 130
 
 On illumos `xtc_ncpus` found the usable CPUs by asking the kernel about
@@ -881,6 +1131,7 @@ partition without its offline CPUs, about 1 us, and it counts the same
 CPUs as before in every processor-set and offline state measured.
 
 ---
+
 ## FIXED (2.1.11): `--enable-shared` links on illumos
 
 `configure --enable-shared` built `libxtc.a` on illumos and then failed
@@ -898,6 +1149,7 @@ tools take no GNU options, so its shared-library checks run on illumos
 too.
 
 ---
+
 ## FIXED (2.1.11): the crash dump survives several threads faulting at once
 
 Backported from 2.7.0 (davros, report 37).  `xtc_crash_handler_install`'s
@@ -943,6 +1195,7 @@ signal after the 10-second bound, and a `SIGABRT` to the writing thread
 must end it at once); both fail before the change.
 
 ---
+
 ## FIXED (2.1.11): `xtc_fs_mkstemp` is close-on-exec from the moment it exists on macOS
 
 Backported from 2.7.0.  2.1.10 made every libxtc descriptor
@@ -2540,6 +2793,7 @@ ones; `opts.sup.X = ...` becomes a separate `xtc_sup_opts_t` and
 `opts.sup = &it;`; `st.size` of an `xtc_fs_stat_t` becomes `st.bytes`.
 
 ---
+
 ## CHANGED (2.0): involuntary preemption is EXPERIMENTAL, in its own header, and yields only at safe points
 
 **What changed.**  `xtc_preempt_set_involuntary` moved from
@@ -3997,6 +4251,7 @@ Symbol versions (`XTC_2.0`) and stability tiers complete the contract;
 see `docs/abi-stability.md`.
 
 ---
+
 ## OPEN (1.56): sqlxtc recovery, kaka scope, and other example limits
 
 The example programs are teaching code built on libxtc's public API.
@@ -4156,6 +4411,7 @@ is sent, because their fibers never resume.  Make procs that hold external
 resources exit before shutdown.
 
 ---
+
 ## RESOLVED (1.49.x): allocator, accounting, cancellation and lifetime defects
 
 **Status:** RESOLVED.  Recorded here because several were previously
@@ -4221,6 +4477,7 @@ changed the behaviour it may have worked around.
 - A slot-size floor fix in the slab.
 
 ---
+
 ## RESOLVED: fiber strand under migration + blocking offload (kqueue)
 
 **Status:** RESOLVED in 1.48.0.  Root cause found and fixed; the FreeBSD
@@ -4276,6 +4533,7 @@ cost of work-stealing for those fibers.  Linux (`epoll`, `io_uring`) was
 never affected -- neither keeps a userspace fd registry.
 
 ---
+
 ## RESOLVED: runtime-thread signal mask (process-directed signal on a scheduler thread)
 
 **Status:** RESOLVED.  The carrier reported a process-directed SIGCHLD
@@ -5300,7 +5558,6 @@ up fixed six real portability bugs (Darwin feature macro, rwlock
 storage size, unnamed semaphores, _SC_NPROCESSORS_ONLN, hardcoded -lrt,
 lrlock slot reclamation teardown order).
 
-
 ## Apple Silicon (macOS arm64): now defaults to the fcontext substrate (macOS x86-64 still ucontext)
 
 **Status:** RESOLVED for Apple Silicon as of 1.23.x -- macOS/arm64 now
@@ -5335,7 +5592,6 @@ yield point will not be involuntarily interrupted.  See
 Apple has moved to arm64), and a GCD dispatch-timer or kqueue
 `EVFILT_TIMER` per-worker tick to give Phase-2 preemption a real signal
 source on macOS (tracked in PLAN.md).  Neither changes correctness.
-
 
 ## sqlxtc multi-thread load test flakes on the macOS CI runner
 
@@ -5414,7 +5670,6 @@ Resolved: `xtc_slab_pressure_listen_ex()` returns an opaque
 the listener thread, closes its fds, and frees it.  Plain
 `xtc_slab_pressure_listen()` delegates to `_ex` and discards the handle
 (unchanged fire-and-forget behaviour).
-
 
 ## epoll backend: rare lost blocking-I/O-completion wakeup under heavy churn
 

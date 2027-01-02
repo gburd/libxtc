@@ -497,6 +497,13 @@ To dump automatically on a fault, install the crash handler at startup:
 
     xtc_crash_handler_install();   /* SIGSEGV/SIGBUS/SIGABRT -> dump -> core */
 
+One case ends in neither an exit nor a core: a crash inside the
+application's own call to `malloc` or `free` (a corrupted heap, a double
+free), which holds the allocator's lock.  The handler writes its banner and backtrace
+and then blocks in the loop listing, which allocates.  Whatever
+supervises the process should give it a few seconds after the banner
+and then kill it; `xtc_dump(3)`, SIGNAL SAFETY, has the details.
+
 The dump reports each proc's *state* and *mailbox*, not the C stack of
 every parked fiber (those live in saved coroutine contexts, not on a
 live OS thread -- only the faulting thread's C stack is unwound).  This

@@ -1005,8 +1005,9 @@ xtc_preempt_tick_pending(void)
  * thread -- reads it; enter increments BEFORE the unsafe op and leave
  * decrements AFTER, so the handler seeing a transient value only ever
  * errs toward "unsafe" (defer), never toward a wrongful yield.  The
- * fault handler (proc.c) can consult it too, so a SIGSEGV inside malloc
- * no longer siglongjmps out of a corrupt arena.
+ * fault handler (proc.c) consults it too: it contains no fault raised
+ * while the depth is above 0, because the unwind would leave the lock held.
+ * NB: a library mutex taken without the bracket is invisible to both.
  */
 
 /* PUBLIC: void __xtc_unsafe_enter __P((void)); */

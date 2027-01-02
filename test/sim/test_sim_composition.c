@@ -5,7 +5,7 @@
  *
  * Per-primitive DST/PBT tests pin down one operation in isolation.
  * This test draws a seeded random SCRIPT of mixed operations --
- * spawn, spawn_monitor, spawn_link, send, monitor-an-existing-child,
+ * spawn, spawn_monitor, spawn_link, send, monitor-or-link-an-existing-child,
  * and exit-a-child -- interleaved across N loops under the pessimal
  * scheduler, and asserts the invariants that only hold for the SYSTEM:
  *
@@ -13,8 +13,9 @@
  *        established delivers EXACTLY ONE DOWN (a real reason, or
  *        NOPROC if it raced an already-dead target -- both count as
  *        "fired").  monitors_established == downs_received.
- *   INV2 (every link fires): each spawn_link child delivers EXACTLY
- *        ONE EXIT signal.  links_established == exits_received.
+ *   INV2 (every link fires): each link made (spawn_link, or an
+ *        xtc_link that returned XTC_OK) delivers EXACTLY ONE EXIT
+ *        signal.  links_established == exits_received.
  *   INV3 (no orphans / no leak): after the whole run quiesces, the
  *        runtime holds NO leftover child procs -- every proc the
  *        script spawned has exited and been reaped.  Checked via
@@ -56,6 +57,7 @@ static atomic_int g_links;       /* links established (spawn_link) */
 static atomic_int g_exits;       /* EXIT signals received */
 static atomic_int g_spawned;     /* children spawned (any flavor) */
 static atomic_int g_child_ran;   /* children that entered their body */
+static atomic_int g_link_gone;   /* links refused: the child had exited */
 static atomic_int g_drv_done;
 static atomic_long g_tally;      /* order-insensitive fold for a coarse check */
 
@@ -104,7 +106,7 @@ driver(void *arg)
 
 	(void)xtc_proc_trap_exit(1);   /* linked exits arrive as 'E' */
 	for (op = 0; op < OPS_PER_DRV; op++) {
-		int which = (int)__xtc_sim_rng_range(XTC_SIM_RNG_APP, 6);
+		int which = (int)__xtc_sim_rng_range(XTC_SIM_RNG_APP, 7);
 		unsigned lp = (unsigned)__xtc_sim_rng_range(XTC_SIM_RNG_APP,
 		    N_LOOPS);
 		xtc_loop_t *l = xtc_exec_loop(e, (int)lp);
@@ -161,6 +163,20 @@ driver(void *arg)
 				(void)xtc_send(children[idx], &v, sizeof v);
 			}
 			break;
+		case 6:   /* link an EXISTING child (may race its exit) */
+			if (n_children > 0) {
+				int idx = (int)__xtc_sim_rng_range(
+				    XTC_SIM_RNG_APP, (uint64_t)n_children);
+				if (xtc_link(children[idx]) == XTC_OK) {
+					atomic_fetch_add_explicit(&g_links, 1,
+					    memory_order_seq_cst);
+					my_links++;
+				} else {
+					atomic_fetch_add_explicit(&g_link_gone,
+					    1, memory_order_seq_cst);
+				}
+			}
+			break;
 		}
 		xtc_yield();
 	}
@@ -209,6 +225,7 @@ run_composition(uint64_t seed, int *mon, int *down, int *lnk, int *ex,
 	atomic_store(&g_exits, 0);
 	atomic_store(&g_spawned, 0);
 	atomic_store(&g_child_ran, 0);
+	atomic_store(&g_link_gone, 0);
 	atomic_store(&g_drv_done, 0);
 	atomic_store(&g_tally, 0);
 	g_live_procs = 0;
@@ -258,6 +275,10 @@ check(const char *label, int mon, int down, int lnk, int ex, int spawned,
 	if (ex != lnk) {     /* INV2 */
 		printf("FAIL: INV2 links fire -- %d links but %d EXITs\n",
 		    lnk, ex);
+		return 1;
+	}
+	if (atomic_load_explicit(&g_link_gone, memory_order_seq_cst) == 0) {
+		printf("FAIL: no link met a child that had exited\n");
 		return 1;
 	}
 	if (live != 0) {     /* INV3 */

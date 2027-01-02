@@ -327,7 +327,9 @@ __os_aligned_alloc(size_t align, size_t sz, void **out)
 	/* At least 1 byte so XTC_OK always yields a non-NULL, freeable
 	 * pointer -- the same unconditional invariant __os_malloc keeps, so
 	 * callers check only the return code. */
+	__xtc_unsafe_enter();
 	p = __hook()->aligned(align, sz != 0 ? sz : 1);
+	__xtc_unsafe_leave();
 	if (p == NULL)
 		return XTC_E_NOMEM;
 	*out = p;
@@ -342,7 +344,9 @@ __os_aligned_free(void *p)
 {
 	if (p == NULL)
 		return;
+	__xtc_unsafe_enter();
 	__hook()->aligned_free(p);
+	__xtc_unsafe_leave();
 }
 
 /*

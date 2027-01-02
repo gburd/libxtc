@@ -11,6 +11,7 @@
 #include "xtc_app.h"
 #include "xtc_exec.h"
 #include "proc_int.h"      /* owner-qualified presence/kill/send */
+#include "preempt_int.h"   /* __xtc_mtx_lock */
 #include "xtc_io.h"        /* XTC_IO_READABLE */
 #include "xtc_proc.h"
 #include "os_tuning.h"
@@ -564,7 +565,7 @@ xtc_app_drain_on_signal(xtc_app_t *a, int64_t drain_ns, int64_t force_ns,
 	    (!a->owns_loop && a->exec == NULL) ||
 	    (report != NULL && report->size < sizeof *report))
 		return XTC_E_INVAL;
-	(void)pthread_mutex_lock(&g_sig_lock);
+	(void)__xtc_mtx_lock(&g_sig_lock);
 	if (g_sig_app != NULL) { rc = XTC_E_INVAL; goto out; }
 	if (g_sig_pipe[0] < 0) {
 		if (pipe(g_sig_pipe) != 0) { rc = XTC_E_INTERNAL; goto out; }
@@ -594,7 +595,7 @@ xtc_app_drain_on_signal(xtc_app_t *a, int64_t drain_ns, int64_t force_ns,
 	g_sig_app = a;
 	a->sig_armed = 1;
 out:
-	(void)pthread_mutex_unlock(&g_sig_lock);
+	(void)__xtc_mtx_unlock(&g_sig_lock);
 	return rc;
 #endif
 }
@@ -606,11 +607,11 @@ xtc_app_destroy(xtc_app_t *a)
 	if (a == NULL) return;
 #if !defined(_WIN32)
 	if (a->sig_armed) {
-		(void)pthread_mutex_lock(&g_sig_lock);
+		(void)__xtc_mtx_lock(&g_sig_lock);
 		(void)sigaction(SIGTERM, &g_sig_old_term, NULL);
 		(void)sigaction(SIGINT, &g_sig_old_int, NULL);
 		g_sig_app = NULL;
-		(void)pthread_mutex_unlock(&g_sig_lock);
+		(void)__xtc_mtx_unlock(&g_sig_lock);
 	}
 #endif
 	/* The supervisor exits on its own fiber, so a join can end only

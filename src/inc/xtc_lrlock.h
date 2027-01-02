@@ -162,7 +162,14 @@ XTC_API void  xtc_lrlock_destroy(xtc_lrlock_t *lr);
 XTC_API const void *xtc_lrlock_read_begin(xtc_lrlock_t *lr);
 XTC_API void        xtc_lrlock_read_end(xtc_lrlock_t *lr);
 
-/* ---- writer (mutex-serialized) ---- */
+/* ---- writer (mutex-serialized) ----
+ *
+ * On a fiber write_begin parks while another writer is in, and publish
+ * yields while readers are.  From write_begin to write_end a proc is in a
+ * critical section (a fault is not contained), and a kill of it is
+ * deferred; write_end delivers one that came while the writer waited, and
+ * then does not return.  The proc that began must be the one that ends.
+ */
 XTC_API void *xtc_lrlock_write_begin(xtc_lrlock_t *lr);
 XTC_API void  xtc_lrlock_apply_op(xtc_lrlock_t *lr, const void *op, size_t op_size);
 XTC_API void  xtc_lrlock_publish(xtc_lrlock_t *lr);

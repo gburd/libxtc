@@ -383,4 +383,37 @@
  */
 #define XTC_DST_BUG_TNT_STOP_UNLATCHED 291
 
+/*
+ * 297 MON_UNREPORTED: xtc_monitor returns XTC_OK when its entry did not
+ * reach the target's list, and sends no DOWN, so the watcher waits for a
+ * death nobody will report (test_sim_composition: "INV1 monitors fire").
+ * The simulator does not preempt a call, so there the target is gone
+ * before it; one that exits during the call takes the same branch, which
+ * test_proc_link_race checks with threads.
+ */
+#define XTC_DST_BUG_MON_UNREPORTED 297
+
+/*
+ * 298 LINK_UNREPORTED: the same for xtc_link, which returns XTC_OK when
+ * its entry did not reach the peer's list (test_sim_composition: "INV2
+ * links fire").
+ */
+#define XTC_DST_BUG_LINK_UNREPORTED 298
+
+/*
+ * 299 FAULT_LOCKED: the fault guard contains a fault raised while the
+ * thread holds one of the library's own locks, which then stays held: the
+ * next fiber to take it blocks its loop for good (test_sim_down_kind: "a
+ * fault under a library lock was contained").
+ */
+#define XTC_DST_BUG_FAULT_LOCKED 299
+
+/*
+ * 300 LRLOCK_YIELD_LOCKED: an lrlock writer holds its lock the way a short
+ * internal critical section is held, with the thread's unsafe count raised,
+ * and then yields in publish to wait for the readers (test_sim_lrlock: "a
+ * fiber yielded holding an internal lock").
+ */
+#define XTC_DST_BUG_LRLOCK_YIELD_LOCKED 300
+
 #endif /* XTC_DST_INJECT_H */
