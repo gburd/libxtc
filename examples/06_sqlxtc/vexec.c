@@ -52,71 +52,111 @@
 #include "xtc.h"             /* XTC_OK */
 #include "xtc_exec.h"        /* V2: morsel-parallel workers, one per loop */
 
+/* The steps a SQL function takes between yields, so that a statement with
+ * a long string does not hold the loop: well under a millisecond. */
+#define VX_SLICE (64u * 1024u)
+
+/* Count n steps.  NB: a kill that is pending does not end the function
+ * early: a write would store the value it returned. */
+static void
+slice(size_t *steps, size_t n)
+{
+	if ((*steps += n) < VX_SLICE) return;
+	*steps = 0;
+	xtc_yield();
+}
+
+static int
+fold(char c)
+{
+	return c >= 'A' && c <= 'Z' ? c + 32 : c;
+}
+
 /* Native ASCII pattern matchers (no SQLite).  xs_like: '%' matches any
  * run, '_' any one byte, ASCII case-insensitive (SQLite's default LIKE).
  * xs_glob: '*' any run, '?' any one byte, '[set]' a class (with ranges
  * and a leading '^' negation), case-sensitive.  Both return 1 on a full
- * match.  Recursive on the wildcard, iterative otherwise -- patterns
- * here are short. */
+ * match.
+ *
+ * On a mismatch they go back to the last wildcard and let it take one
+ * byte more.  An earlier one need not be tried again: what follows it has
+ * matched at the first place it could, which leaves the most for the
+ * rest.  So they need no recursion, and take at most the product of the
+ * two lengths in steps. */
 static int
 xs_like(const char *p, const char *s, char esc)
 {
-	while (*p) {
-		int lit = 0;
-		char a, b;
-		if (esc != '\0' && *p == esc) {   /* ESCAPE: next char is literal */
-			if (*++p == '\0') return 0;
-			lit = 1;
-		} else if (*p == '%') {
+	const char *wp = NULL, *ws = NULL;   /* after the last '%'; its run's end */
+	size_t steps = 0;
+
+	for (;;) {
+		int lit = esc != '\0' && *p == esc;   /* next char is literal */
+		slice(&steps, 1);
+		if (lit && p[1] == '\0') return 0;
+		if (!lit && *p == '%') {
 			while (*p == '%') p++;          /* collapse runs */
-			if (*p == '\0') return 1;        /* trailing % matches rest */
-			for (; *s; s++)
-				if (xs_like(p, s, esc)) return 1;
-			return 0;
+			if (*p == '\0') return 1;       /* trailing % matches rest */
+			wp = p; ws = s;
+			continue;
 		}
-		if (*s == '\0') return 0;
-		if (lit || *p != '_') {
-			a = *p; b = *s;
-			if (a >= 'A' && a <= 'Z') a += 32;
-			if (b >= 'A' && b <= 'Z') b += 32;
-			if (a != b) return 0;
+		if (*s == '\0') return *p == '\0';
+		if (*p != '\0' && ((!lit && *p == '_') || fold(p[lit]) == fold(*s))) {
+			p += 1 + lit; s++;
+			continue;
 		}
-		p++; s++;
+		if (wp == NULL) return 0;
+		p = wp; s = ++ws;
 	}
-	return *s == '\0';
 }
+
+/* Does the class at p ("[set]") have c in it?  *end is set to what follows
+ * the class.  -1 if it is not closed. */
+static int
+glob_class(const char *p, char c, const char **end)
+{
+	const unsigned char *q = (const unsigned char *)p + 1;
+	unsigned char u = (unsigned char)c;
+	int neg = 0, matched = 0;
+
+	if (*q == '^') { neg = 1; q++; }
+	for (; *q && *q != ']'; q++) {
+		if (q[1] == '-' && q[2] && q[2] != ']') {
+			if (u >= q[0] && u <= q[2]) matched = 1;
+			q += 2;
+		} else if (*q == u) matched = 1;
+	}
+	if (*q != ']') return -1;
+	*end = (const char *)q + 1;
+	return matched != neg;
+}
+
 static int
 xs_glob(const char *p, const char *s)
 {
-	while (*p) {
+	const char *wp = NULL, *ws = NULL;   /* as in xs_like, for '*' */
+	size_t steps = 0;
+
+	for (;;) {
+		const char *next = p + 1;
+		int m;
 		if (*p == '*') {
 			while (*p == '*') p++;
 			if (*p == '\0') return 1;
-			for (; *s; s++)
-				if (xs_glob(p, s)) return 1;
-			return 0;
+			wp = p; ws = s;
+			continue;
 		}
-		if (*s == '\0') return 0;
-		if (*p == '?') { p++; s++; continue; }
-		if (*p == '[') {
-			const char *q = p + 1;
-			int neg = 0, matched = 0;
-			if (*q == '^') { neg = 1; q++; }
-			for (; *q && *q != ']'; q++) {
-				if (q[1] == '-' && q[2] && q[2] != ']') {
-					if ((unsigned char)*s >= (unsigned char)q[0] &&
-					    (unsigned char)*s <= (unsigned char)q[2]) matched = 1;
-					q += 2;
-				} else if (*q == *s) matched = 1;
-			}
-			if (*q != ']') return 0;          /* malformed class */
-			if (matched == neg) return 0;
-			p = q + 1; s++; continue;
+		if (*s == '\0') return *p == '\0';
+		m = *p == '[' ? glob_class(p, *s, &next) :
+		    *p == '?' || *p == *s;
+		if (m < 0) return 0;
+		slice(&steps, (size_t)(next - p));
+		if (m) {
+			p = next; s++;
+			continue;
 		}
-		if (*p != *s) return 0;
-		p++; s++;
+		if (wp == NULL) return 0;
+		p = wp; s = ++ws;
 	}
-	return *s == '\0';
 }
 
 /* ---- arena ------------------------------------------------------- */
@@ -3434,7 +3474,7 @@ eval(const struct vx_stmt *st, const vx_expr_t *e,
 			/* instr(H, N): 1-based char position of the first N in H, else
 			 * 0.  NULL if either is NULL.  Byte substring search, converted
 			 * to a character index (SQLite counts characters). */
-			vx_cell_t nc; const uint8_t *hp, *np; uint32_t hn, nn; uint32_t k;
+			vx_cell_t nc; const uint8_t *hp, *np, *at; uint32_t hn, nn;
 			eval(st, e->args[0], row, arena, &a);
 			if (a.type == VX_NULL) { out->type = VX_NULL; return; }
 			eval(st, e->args[1], row, arena, &nc);
@@ -3444,20 +3484,16 @@ eval(const struct vx_stmt *st, const vx_expr_t *e,
 			if (hp == NULL || np == NULL) { out->type = VX_NULL; return; }
 			out->type = VX_INT;
 			if (nn == 0) { out->i = 1; return; }   /* SQLite: empty needle -> 1 */
-			for (k = 0; k + nn <= hn; k++) {
-				if (memcmp(hp + k, np, nn) == 0) {
-					out->i = utf8_len(hp, k) + 1;
-					return;
-				}
-			}
-			out->i = 0;
+			at = (const uint8_t *)memmem(hp, hn, np, nn);
+			out->i = at != NULL ? utf8_len(hp, (uint32_t)(at - hp)) + 1 : 0;
 			return;
 		}
 		case VXF_REPLACE: {
 			/* replace(S, F, R): every non-overlapping F in S -> R.  NULL if
 			 * any argument is NULL; an empty F returns S unchanged. */
 			vx_cell_t fc, rc; const uint8_t *sp, *fp, *rp;
-			uint32_t sn, fn, rn, i; uint8_t *buf; size_t cap, oi;
+			uint32_t sn, fn, rn; uint8_t *buf; size_t cap, oi;
+			const uint8_t *end, *at;
 			eval(st, e->args[0], row, arena, &a);
 			if (a.type == VX_NULL) { out->type = VX_NULL; return; }
 			eval(st, e->args[1], row, arena, &fc);
@@ -3480,15 +3516,16 @@ eval(const struct vx_stmt *st, const vx_expr_t *e,
 			cap = (size_t)sn * (rn > fn ? rn : 1) + rn + 1;
 			buf = (uint8_t *)arena_alloc(arena, cap);
 			if (buf == NULL) { out->type = VX_NULL; return; }
-			oi = 0;
-			for (i = 0; i < sn; ) {
-				if (i + fn <= sn && memcmp(sp + i, fp, fn) == 0) {
-					if (rn) memcpy(buf + oi, rp, rn);
-					oi += rn; i += fn;
-				} else {
-					buf[oi++] = sp[i++];
-				}
+			oi = 0; end = sp + sn;
+			while ((at = (const uint8_t *)memmem(sp, (size_t)(end - sp),
+			    fp, fn)) != NULL) {
+				memcpy(buf + oi, sp, (size_t)(at - sp));
+				oi += (size_t)(at - sp);
+				if (rn) memcpy(buf + oi, rp, rn);
+				oi += rn; sp = at + fn;
 			}
+			if (end > sp) memcpy(buf + oi, sp, (size_t)(end - sp));
+			oi += (size_t)(end - sp);
 			buf[oi] = '\0';
 			out->type = VX_TEXT; out->bytes = buf; out->nbytes = (uint32_t)oi;
 			return;
@@ -3500,7 +3537,8 @@ eval(const struct vx_stmt *st, const vx_expr_t *e,
 			 * characters but for the common single-byte trim set this is
 			 * identical. */
 			const uint8_t *sp, *cp = (const uint8_t *)" ";
-			uint32_t sn, cn = 1, lo, hi; uint8_t *buf;
+			uint32_t sn, cn = 1, lo, hi, j; uint8_t *buf;
+			unsigned char set[256] = { 0 };
 			eval(st, e->args[0], row, arena, &a);
 			if (a.type == VX_NULL) { out->type = VX_NULL; return; }
 			sp = cell_text(&a, arena, &sn);
@@ -3511,23 +3549,12 @@ eval(const struct vx_stmt *st, const vx_expr_t *e,
 				cp = cell_text(&cc, arena, &cn);
 				if (cp == NULL) { out->type = VX_NULL; return; }
 			}
+			for (j = 0; j < cn; j++) set[cp[j]] = 1;
 			lo = 0; hi = sn;
-			if (e->func != VXF_RTRIM) {
-				while (lo < hi) {
-					uint32_t j; int hit = 0;
-					for (j = 0; j < cn; j++) if (sp[lo] == cp[j]) { hit = 1; break; }
-					if (!hit) break;
-					lo++;
-				}
-			}
-			if (e->func != VXF_LTRIM) {
-				while (hi > lo) {
-					uint32_t j; int hit = 0;
-					for (j = 0; j < cn; j++) if (sp[hi - 1] == cp[j]) { hit = 1; break; }
-					if (!hit) break;
-					hi--;
-				}
-			}
+			if (e->func != VXF_RTRIM)
+				while (lo < hi && set[sp[lo]]) lo++;
+			if (e->func != VXF_LTRIM)
+				while (hi > lo && set[sp[hi - 1]]) hi--;
 			buf = (uint8_t *)arena_alloc(arena, (size_t)(hi - lo) + 1);
 			if (buf == NULL) { out->type = VX_NULL; return; }
 			if (hi > lo) memcpy(buf, sp + lo, hi - lo);

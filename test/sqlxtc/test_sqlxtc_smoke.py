@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """End-to-end Quack protocol smoke test."""
 import json
+import select
 import socket
 import sys
+import time
 
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 15433
@@ -171,6 +173,38 @@ def main():
         c.query("DELETE FROM deep WHERE id > 1")
         src = "SELECT id, x FROM (%s)" % src
     check("no row from a refused subquery", wrong == 0)
+
+    # A pattern of many wildcards needs no stack of its own, and one that
+    # does not match gives up in the product of the two lengths.
+    many = 200000
+    cols, rows, n = c.query(
+        "SELECT '%s' LIKE '%s'" % ("a" * many, "%a" * many))
+    check("LIKE with 200000 wildcards", rows == [[1]])
+    cols, rows, n = c.query(
+        "SELECT glob('%s', '%s')" % ("*a" * many, "a" * many))
+    check("GLOB with 200000 wildcards", rows == [[1]])
+    cols, rows, n = c.query(
+        "SELECT '%s' LIKE '%s', glob('%s', '%s')" % (
+            "a" * 3000, "a%" * 200 + "b", "a*" * 200 + "[b]", "a" * 3000))
+    check("200 wildcards and no match", rows == [[0, 0]])
+    cols, rows, n = c.query(
+        "SELECT instr('%s', '%sb'), length(trim('%s', '%sa')), "
+        "length(replace('%s', '%sb', 'x'))" % (
+            "a" * 9000, "a" * 4500, "a" * 400000, "b" * 400000,
+            "a" * 9000, "a" * 4500))
+    check("long instr, trim and replace", rows == [[0, 0, 9000]])
+    # While such a match runs, the loop's other clients are served.
+    c2 = Client(PORT)
+    for name, sql in (
+            ("LIKE", "SELECT '%s' LIKE '%%%sb'" % ("a" * 200000, "a" * 2000)),
+            ("GLOB", "SELECT glob('*[%s]b', '%s')" % ("a" * 2000, "a" * 100000))):
+        c2.send(q=sql)
+        time.sleep(0.1)
+        c.query("SELECT 1")
+        early = select.select([c2.s], [], [], 0)[0] == []
+        cols, rows, n = c2.result()
+        check("served during a long " + name, early and rows == [[0]])
+    c2.close()
 
     # Row size limit: a row just under it stores and reads back; one over
     # it is refused with an error that names the limit (not "unsupported
