@@ -36,12 +36,14 @@ void __xtc_rcu_task_gone(xtc_task_t *t); /* rcu.c */
 /* Per-thread cursor -- see loop_int.h. */
 XTC_THREAD_LOCAL xtc_loop_t *__xtc_current_loop = NULL;
 
-/* Out-of-line read for fiber code after a stack switch: see loop_int.h. */
 #if defined(_MSC_VER)
-__declspec(noinline)
+#define LOOP_NOINLINE __declspec(noinline)
 #else
-__attribute__((noinline))
+#define LOOP_NOINLINE __attribute__((noinline))
 #endif
+
+/* Out-of-line read for fiber code after a stack switch: see loop_int.h. */
+LOOP_NOINLINE
 xtc_loop_t *
 __xtc_current_loop_get(void)
 {
@@ -1309,7 +1311,7 @@ __poll_late(xtc_loop_t *loop, xtc_task_t *t, int yielded, int due,
  * and costs nothing, so there it is one run late.  How long a single run
  * took is known only when the clock is read after each.
  */
-__attribute__((noinline))
+LOOP_NOINLINE
 static int
 __poll_look(xtc_loop_t *loop, xtc_task_t *t, int yielded, int64_t start_ns,
     int64_t end_ns, int64_t vran_ns)

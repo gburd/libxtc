@@ -604,7 +604,7 @@ test_aio_busy_runs(const MunitParameter p[], void *d)
 #define WIDE_MAX     15   /* runs for WIDE_STEPS steps: 10 or 11 */
 #define WIDE_PIPES   80
 #define WIDE_WRITERS 4
-static int g_wide_left, g_wide_runs, g_wide_stop, g_wide_at, g_wide_fd;
+static int g_wide_left, g_wide_runs, g_wide_stop, g_wide_at;
 static int g_wide_pipe[WIDE_PIPES][2];
 static xtc_atomic_pid_t g_wide_pid;
 static int g_wide_parked, g_wide_bad;
@@ -692,6 +692,8 @@ wide_pipe_writer(void *arg)
 }
 
 #if defined(__linux__)
+static int g_wide_fd;
+
 static void
 wide_direct_writer(void *arg)
 {

@@ -413,8 +413,11 @@ served_one(uint64_t seed, uint64_t *out)
 	int i, rc;
 
 	memset(&g_s, 0, sizeof g_s);
-	/* 50 us to 2 ms, on both sides of the loop's 1 ms bound. */
-	g_s.run_ns = (int64_t)(50 + (seed >> 8) % 1950) * 1000;
+	/* 100 us to 2 ms, on both sides of the loop's 1 ms bound.  (A poll's
+	 * 16 events take less than that bound when shorter, and then nothing
+	 * can pile up.)  Mixed, so that small seeds differ too. */
+	g_s.run_ns = (int64_t)(100 +
+	    ((seed * 0x9E3779B97F4A7C15ull) >> 40) % 1900) * 1000;
 	g_s.left = 2;
 	bound = SERVED_WAIT * g_s.run_ns;
 	for (i = 0; i < SERVED_CONNS; i++)
