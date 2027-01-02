@@ -10,44 +10,39 @@
  *	returned xtc_fsm_result_t: KEEP / NEXT (with enter() + postponed
  *	replay) / POSTPONE (stash + replay after the next NEXT) / STOP.
  *
- *	Wire format (byte 0 = kind), mirroring xtc_svr's minimal scheme:
- *	  'E' <pad> <payload>                    event (xtc_fsm_send)
- *	  'C' <pad> <reply_pid> <tag:4> <payload> call (xtc_fsm_call)
- *	  'S'                                    stop kick (xtc_fsm_stop)
- *	A call reply is a plain message to reply_pid:
- *	<payload><tag:4><FSM_REPLY_MAGIC:8>, which xtc_fsm_call receives
- *	selectively (by the magic) and correlates (by the tag).
+ *	What a message is, its envelope says (XTC_MK_*, proc_int.h); the
+ *	payload never decides, since any sender can choose those bytes.
+ *	The machine takes only:
+ *	  XTC_MK_FSM_EVENT  the caller's bytes (xtc_fsm_send)
+ *	  XTC_MK_FSM_CALL   <pad> <reply_pid> <tag:4> <payload> (xtc_fsm_call)
+ *	and drops every other message.  The stop kick is an empty one.
+ *	A call reply is an XTC_MK_FSM_REPLY message to reply_pid,
+ *	<payload><tag:4>, which xtc_fsm_call receives selectively (by the
+ *	kind) and correlates (by the tag).
  *
- *	Each header is padded to a multiple of XTC_MSG_ALIGN, so the payload
- *	event() sees starts as aligned as the received block itself (an
- *	allocator block: max_align_t).  The frames never leave the process,
- *	so their layout is free to change.
+ *	The call header is padded to a multiple of XTC_MSG_ALIGN, so the
+ *	payload event() sees starts as aligned as the received block itself
+ *	(an allocator block: max_align_t).  The frames never leave the
+ *	process, so their layout is free to change.
  */
 
 #include "xtc_int.h"
 #include "xtc_fsm.h"
 #include "xtc_orc.h"
 #include "xtc_sync.h"
-#include "proc_int.h"      /* owner-qualified lookup/send for join/stop */
+#include "proc_int.h"      /* XTC_MK_*; owner-qualified join/stop */
 #include "xtc_dst_inject.h" /* DST bug-injection harness (no-op in prod) */
 
 #include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
 
-/* An event frame: 'E', padding, the payload at FSM_EVENT_HDR. */
-#define FSM_EVENT_HDR XTC_MSG_HDR(1)
-
-/* A call frame: 'C', padding, <xtc_pid_t> <tag:4> ending at
- * FSM_CALL_HDR, then the payload. */
-#define FSM_CALL_HDR XTC_MSG_HDR(1 + sizeof(xtc_pid_t) + 4)
+/* A call frame: padding, <xtc_pid_t> <tag:4> ending at FSM_CALL_HDR, then
+ * the payload. */
+#define FSM_CALL_HDR XTC_MSG_HDR(sizeof(xtc_pid_t) + 4)
 #define FSM_CALL_PID (FSM_CALL_HDR - sizeof(xtc_pid_t) - 4)
 
-/* A reply's trailer: <tag:4><FSM_REPLY_MAGIC:8>. */
-#define FSM_REPLY_HDR 12
-static const uint8_t FSM_REPLY_MAGIC[8] = {
-	0xfe, 'x', 't', 'c', 'f', 's', 'm', 0xa5
-};
+#define FSM_REPLY_HDR 4 /* a reply's trailer: the tag */
 
 /* A stashed (postponed) event: the raw decoded payload, replayed after
  * the next state transition.  Sync calls are NOT postponable (a caller
@@ -257,14 +252,13 @@ fsm_entry(void *arg)
 		void  *msg = NULL;
 		size_t size = 0;
 		int64_t to;
-		int rc;
-		uint8_t kind;
+		int rc, kind;
 
 		/* Wait for an event.  If a state timeout is armed, bound the
 		 * recv by it; on timeout deliver a synthetic state-timeout
 		 * event (msg == NULL, len == 0). */
 		to = r->timeout_ns > 0 ? r->timeout_ns : 100LL * 1000 * 1000;
-		rc = xtc_recv(&msg, &size, to);
+		rc = __xtc_recv_kind(&msg, &size, &kind, to);
 		if (rc == XTC_E_AGAIN) {
 			if (r->timeout_ns > 0) {
 				/* state timeout fired */
@@ -275,23 +269,16 @@ fsm_entry(void *arg)
 		}
 		if (rc != XTC_OK)
 			break;
-		if (size == 0) { __os_free(msg); continue; }
-
-		kind = ((uint8_t *)msg)[0];
 		r->inflight = msg;
+#if XTC_DST_BUG(XTC_DST_BUG_FSM_FORGED)
+		if (kind == XTC_MK_APP && size >= FSM_CALL_HDR)
+			kind = XTC_MK_FSM_CALL;
+#endif
 
-		if (size == 1 && kind == 'S') {   /* stop kick */
-			r->inflight = NULL;
-			__os_free(msg);
-			break;
-		}
-
-		if (kind == 'E' && size >= FSM_EVENT_HDR) {
-			const void *pl = size > FSM_EVENT_HDR ?
-			    (uint8_t *)msg + FSM_EVENT_HDR : NULL;
-			running = fsm_dispatch(r, pl, size - FSM_EVENT_HDR,
-			    NULL, &stop_reason);
-		} else if (kind == 'C' && size >= FSM_CALL_HDR) {
+		if (kind == XTC_MK_FSM_EVENT) {
+			running =
+			    fsm_dispatch(r, msg, size, NULL, &stop_reason);
+		} else if (kind == XTC_MK_FSM_CALL) {
 			struct xtc_fsm_call call;
 			const void *pl;
 			call.replied = 0;
@@ -308,7 +295,7 @@ fsm_entry(void *arg)
 			if (!call.replied)
 				(void)xtc_fsm_reply(&call, NULL, 0);
 		}
-		/* An event, a call, or malformed: done with it. */
+		/* An event, a call, or neither: done with it. */
 		r->inflight = NULL;
 		__os_free(msg);
 	}
@@ -385,13 +372,13 @@ xtc_fsm_start(xtc_loop_t *loop, const xtc_fsm_callbacks_t *cb, void *state,
 int
 xtc_fsm_stop(xtc_fsm_t *fsm)
 {
-	uint8_t kick = 'S';
 	xtc_pid_t pid;
 	if (fsm == NULL) return XTC_E_INVAL;
 	atomic_store_explicit(&fsm->stop_requested, 1, memory_order_release);
 	pid = xtc_atomic_pid_load(&fsm->pid);
 	if (!xtc_pid_is_none(pid))
-		(void)__xtc_send_on(fsm->loop, pid, &kick, 1);
+		(void)__xtc_send_user(fsm->loop, pid, NULL, 0, NULL,
+		    XTC_MK_APP);
 	return XTC_OK;
 }
 
@@ -436,19 +423,7 @@ xtc_fsm_pid(const xtc_fsm_t *fsm)
 int
 xtc_fsm_send(xtc_pid_t target, const void *ev, size_t len)
 {
-	uint8_t *buf;
-	int rc;
-	if (len > 0 && ev == NULL) return XTC_E_INVAL;
-	if (len > SIZE_MAX - FSM_EVENT_HDR) return XTC_E_INVAL;
-	if (__os_malloc(len + FSM_EVENT_HDR, (void **)&buf) != XTC_OK)
-		return XTC_E_NOMEM;
-	memset(buf, 0, FSM_EVENT_HDR);
-	buf[0] = 'E';
-	if (len > 0) memcpy(buf + FSM_EVENT_HDR, ev, len);
-	rc = xtc_send_owned(target, buf, len + FSM_EVENT_HDR); /* moved */
-	if (rc != XTC_OK)
-		__os_free(buf);
-	return rc;
+	return __xtc_send_user(NULL, target, ev, len, NULL, XTC_MK_FSM_EVENT);
 }
 
 /*
@@ -466,16 +441,15 @@ __fsm_gone(xtc_pid_t target)
 	return xtc_proc_mailbox_stats(target, &st) != XTC_OK;
 }
 
-/* Any fsm reply (by its trailing magic); the tag is checked by the caller. */
+/* Any fsm reply; the tag is checked by the caller. */
 static int
-__match_fsm_reply(const void *data, size_t size, void *u)
+__match_fsm_reply(const void *data, size_t size, int kind, void *u)
 {
-	const uint8_t *p = data;
+	(void)data;
 	(void)u;
-	if (size < FSM_REPLY_HDR)
-		return 0;
-	p += size - sizeof FSM_REPLY_MAGIC;
-	return memcmp(p, FSM_REPLY_MAGIC, sizeof FSM_REPLY_MAGIC) == 0;
+	return kind == XTC_MK_FSM_REPLY ||
+	    (XTC_DST_BUG(XTC_DST_BUG_FSM_FORGED) && kind == XTC_MK_APP &&
+	        size >= FSM_REPLY_HDR);
 }
 
 int
@@ -500,11 +474,10 @@ xtc_fsm_call(xtc_pid_t target, const void *req, size_t req_size,
 	if (__os_malloc(msg_size, (void **)&buf) != XTC_OK)
 		return XTC_E_NOMEM;
 	memset(buf, 0, FSM_CALL_HDR);
-	buf[0] = 'C';
 	memcpy(buf + FSM_CALL_PID, &self, sizeof self);
 	memcpy(buf + FSM_CALL_PID + sizeof self, &tag, 4);
 	if (req_size > 0) memcpy(buf + FSM_CALL_HDR, req, req_size);
-	rc = xtc_send_owned(target, buf, msg_size);
+	rc = __xtc_send_user(NULL, target, buf, msg_size, buf, XTC_MK_FSM_CALL);
 	if (rc != XTC_OK) { __os_free(buf); return rc; }
 
 	/*
@@ -535,7 +508,8 @@ xtc_fsm_call(xtc_pid_t target, const void *req, size_t req_size,
 			if (deadline - now < to)
 				to = deadline - now;
 		}
-		rc = xtc_recv_match(__match_fsm_reply, NULL, &rmsg, &rsize, to);
+		rc = __xtc_recv_match_kind(__match_fsm_reply, NULL, &rmsg,
+		    &rsize, to);
 		if (rc == XTC_E_AGAIN) {
 			if (gone)
 				return XTC_E_NOTFOUND;
@@ -583,8 +557,8 @@ xtc_fsm_reply(xtc_fsm_call_t *call, const void *reply, size_t size)
 	if (__os_malloc(msg_size, (void **)&buf) != XTC_OK) return XTC_E_NOMEM;
 	if (size > 0) memcpy(buf, reply, size);
 	memcpy(buf + size, &call->reply_tag, 4);   /* trailer: see fsm_call */
-	memcpy(buf + size + 4, FSM_REPLY_MAGIC, sizeof FSM_REPLY_MAGIC);
-	rc = __xtc_send_reply_owned(call->reply_pid, buf, msg_size);
+	rc = __xtc_send_reply(NULL, call->reply_pid, buf, msg_size, buf,
+	    XTC_MK_FSM_REPLY);
 	if (rc != XTC_OK)
 		__os_free(buf);
 	call->replied = 1;

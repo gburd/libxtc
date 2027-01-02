@@ -560,6 +560,188 @@ neither anything, but `xtc_inspect_procs` shows both, so a program that
 messages every process it finds could do it.  Mail no longer ends their waits.  `test_tnt_close`'s `MAIL` fails
 before.
 
+## FIXED (2.1.16): a supervised child whose restart failed was gone, and nothing said so
+
+Under `XTC_SUP_ONE_FOR_ONE` and `XTC_SUP_SIMPLE_OFO`, when a child died
+and the spawn of its replacement failed for want of memory, the
+supervisor dropped the error.  It stayed alive with the child missing
+for good.  Measured with one permanent child and one failed allocation:
+a second later the supervisor was alive, no child was running, and
+`xtc_sup_n_restarts` read 1.
+
+A failed restart now counts as another death of that child.  It takes
+its place in the restart budget (`max_restarts` within `period_ns`) and
+in `xtc_sup_n_restarts`, and is tried again after 100 to 200 ms.  The
+child comes back once there is memory, or the supervisor gives up, which
+its parent or `xtc_app_run` sees.  So under lasting memory pressure a
+supervisor now ends where it used to go on without the child.  Group
+restarts (`one_for_all`, `rest_for_one`) already stopped the supervisor
+on a failed spawn and still do.
+
+`test_sup` `/respawn_fails` and `test_sim_sup_strategy` (planted bug 308)
+fail before.
+
+## FIXED (2.1.16): on io_uring a forked "isolated" child could crash its parent
+
+A security fix, for the io_uring backend (the default on Linux with
+liburing).  A child of `xtc_osproc_spawn` that runs a callback
+(`opts.fn`, `xtc_osproc_isolated_spawn`) or of `xtc_xspawn` is a
+fork, and a fork copies private memory but not shared mappings.  The
+submission and completion rings of every loop are shared mappings, so
+the child wrote in the same rings as its parent.  A completion holds an
+address that the loop follows.  Measured: a child that filled those
+areas with one byte value and exited ended its parent with a `SIGSEGV`
+at the loop's next wait, 3 of 3 times.  The entry on inherited
+descriptors below does not cover it, because a mapping stays when its
+descriptor is closed.
+
+The child now puts blank private memory over each ring, and closes the
+ring's descriptor, before the callback runs.  It does so whether or not
+`XTC_OSPROC_CLOSE_FDS` is set.  The child can create and run loops of
+its own, and can destroy one that came with the fork, before or after
+that.  With the variable set it cannot run an inherited one, whose
+descriptors it no longer has.  (Through 2.1.15 a child that destroyed a
+loop on which the parent had file I/O in flight aborted.)  A program
+that calls `fork(2)` itself is not changed: its child shares the rings
+until it execs, so it must not use the parent's loops.  Memory that the
+program itself maps shared is still shared with a callback.
+
+`test_osproc` `/fn_no_ring_share` counts the rings a child holds, for a
+running executor with preemption and while other threads create and
+destroy loops, and fails before.  `/fn_old_loop` and `/fn_old_loop_aio`
+destroy inherited loops in both orders.
+
+## FIXED (2.1.16): a forked "isolated" child held the parent's sockets and other children's channels
+
+A security fix.  A child of `xtc_osproc_spawn` that runs a callback
+(`opts.fn`, `xtc_osproc_isolated_spawn`) or of `xtc_xspawn` kept every
+descriptor the parent had open; only a child that execs closed them.
+`xtc_osproc(3)` recommends these calls for untrusted work and did not
+say so.  Measured with two children of one parent: the second found the
+parent's listening socket and the first child's control channel, sent
+the first child a request on it, and read the answer.
+
+On this line the child still does that by default, because a callback
+may use a descriptor it inherited.  With the environment variable
+`XTC_OSPROC_CLOSE_FDS` set to 1 in the parent it closes every descriptor
+above 2 but its control socket before the callback runs.  A program that
+runs code it does not trust in such a child should set it, or use the
+exec form.  The 3.0 library always closes them.  A default logger whose
+`sink_fd` the child closed writes to standard error there, and the
+library forgets the descriptors of inherited loops and `xtc_osproc_t`
+handles.
+
+One part is fixed without the variable.  An app armed with
+`xtc_app_drain_on_signal` passed its handler and its pipe to the child,
+so a `SIGTERM` for the child drained the parent's app and left the child
+running.  `xtc_xproc_destroy` ends a child with that signal, so in such
+an app destroying one live child shut the whole app down.  The child now
+has the disposition from before.
+
+What a fork always shares is memory: the child has a copy of all of it,
+keys included.  Both man pages now say so and name the forms whose child
+is a fresh image (`opts.argv`, `xtc_xspawn_entry`).
+
+`test_osproc` `/fn_no_fd_leak` and `/fn_fd_reuse`, and `test_app`
+`/drain_child_sigterm`, fail before.
+
+## FIXED (2.1.16): after a timeout, `xtc_osproc_call` returned the previous request's reply
+
+A security fix.  `xtc_osproc_call` sends a request to a worker process
+and takes the next frame from the channel as its reply.  A call that
+timed out left its reply on the way, so the next call got that one, the
+call after it got the second request's, and so on: a caller asking
+about "bob" was told `XTC_OK` and "record of alice".  The man page did
+not say that a worker must be replaced after a timeout.  The timeout
+also did not bound the send: a 1 MiB request with a 100 ms timeout to a
+worker that had stopped reading was still waiting after 5 seconds.
+
+A call that fails once it has begun to send now ends the handle's use
+for calls.  Every later call returns `XTC_E_INVAL`, and the program
+replaces the worker.  That covers a caller killed in its wait, a reply
+longer than `max_reply`, and a second fiber that calls while the first
+is waiting, which used to share the channel and could take the other's
+reply.  The timeout bounds the whole
+call.  Request numbers in the frames would have let a handle live on,
+but a worker may write these frames by hand, and such a worker would
+stop working.
+
+`test_isolated` `/call_after_timeout` and `/call_timeout_covers_send`
+fail before.
+
+## FIXED (2.1.16): a server, a machine, and a supervisor took an ordinary message for one of the library's
+
+An `xtc_svr_call` from a process took for its reply any message in the
+caller's mailbox that ended in a constant eight-byte marker and the
+call's tag, and tags count up from 1.  A server told a call, a cast, and
+its stop kick from other messages by the first byte.  `xtc_fsm` did the
+same with its own marker, and a supervisor took any message that began
+with `'A'` for an `xtc_sup_add_child` request, whose bytes hold the
+function to run.
+
+So an ordinary message could go astray.  A plain `xtc_send` of "Cancel
+order 42" to a server reached no callback, a message of one byte `'S'`
+neither, and "Xylophone solo in the third act" arrived in `handle_cast`
+as "n the third act".  `xtc_svr(3)` promises `handle_info` such a
+message as it was sent.  And a message from another process of the same
+program, or bytes that the program passes on from a peer, could answer a
+call or run a request.  (From 2.4 on a child process's messages reach a
+mailbox as the child wrote them, which makes this a security fix there;
+on 2.1 a child cannot send to its parent.)
+
+What a message is now travels in its envelope, where a DOWN's mark has
+been since 2.1.4, and only the library's own call, cast, reply, and
+request functions set it.  The library's receivers decide by that and
+never read it from the payload, the registry's reaper included.  (The
+drain request, `XTC_APP_SHUTDOWN_MSG`, is public and any process may
+send it, so it is still told by its bytes.)  The markers and kind bytes
+are gone from the frames: a program that built these frames by hand to
+talk to a server (never documented) now reaches `handle_info`.  A server
+with no `handle_cast` gets an `xtc_svr_cast` in `handle_info`, now as
+the caller's bytes alone; through 2.1.15 the library's frame came with
+them.
+
+One thing that used to work does not any more: passing a call or a cast
+on by its bytes.  A router that took an `xtc_svr_call` with `xtc_recv`
+and sent the bytes to the real server with `xtc_send` got its caller an
+answer; now the server's `handle_info` gets them and the call times out.
+A router has to be a server whose `handle_call` calls the real one.
+
+`test_svr` `/raw_send_verbatim` is the plain sends and
+`/inproc_reply_not_spoofed` the forged reply; each fails before.
+`test_sim_forged_down` sends forged replies, calls, and requests across
+three loops; planted bugs 304 to 307 each take one of them again and
+are caught at the first seed.
+
+## OPEN: a forked callback that makes a loop can spin for good if the parent was starting loops
+
+**Status:** open on main, lts/2.9, and lts/2.1; documented, not fixed.
+
+The library keeps a table of the loops that host procs, and a counter
+that is odd while a thread changes it.  A lookup that finds it odd tries
+again until the change is done.  When one thread of a program forks
+while another is in such a change (a loop's first proc, or the
+destruction of a loop that had one), the child gets the odd counter but
+not the thread, so its first `xtc_proc_spawn` never returns and uses a
+whole CPU.  It concerns a child of `xtc_osproc_spawn` that runs a
+callback and a child of `xtc_xspawn`, which always makes a loop, and
+the child of a program's own `fork(2)`.  A parent whose loops all have
+their first proc before it forks, and that destroys none meanwhile, does
+not meet it.
+
+Measured with 4 threads that do nothing but start and destroy loops: 3
+of 24,000 children of a plain `fork(2)` hung, and none of 4,000 callback
+children.  On lts/2.9 4 of 1,670 callback children hung on io_uring and
+1 of 2,000 on epoll.  Each of the 8 stacks taken, on main and lts/2.1,
+was in that lookup (`__lt_find`).  By reading, the table's lock can be
+copied held in the same way.
+
+What to do today: start the loops before the first such child, or use a
+form whose child is a fresh image (`opts.argv`,
+`xtc_xspawn_entry`), which has none of this.  Where neither is
+possible, bound the wait for the child's first message and replace a
+child that does not send it.
+
 ## FIXED (2.1.16), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a

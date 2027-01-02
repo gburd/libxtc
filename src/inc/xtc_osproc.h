@@ -54,6 +54,35 @@
  *	  (fork-only) path runs the callback in that half-initialised
  *	  child: the callback must restrict itself to async-signal-safe
  *	  work until it re-initialises its own runtime.
+ *
+ *	What a forked callback has of the parent
+ *	  A COPY OF ITS MEMORY, as fork(2) gives it: keys, passwords, other
+ *	  clients' data.  Code that must not read those needs a fresh image:
+ *	  opts.argv, or xtc_xspawn_entry.  The callback (fn) form
+ *	  isolates a crash and a runaway, not a secret.  It is a copy:
+ *	  what the child writes there the parent does not see, except in
+ *	  memory the program itself mapped shared (an xtc_slab in shared
+ *	  memory, say).  Through 2.1.15 the loops' io_uring rings were
+ *	  shared as well, and a child that wrote over them could crash the
+ *	  parent.
+ *	  EVERY DESCRIPTOR the parent has open, its sockets and the
+ *	  control sockets of its other children included, but not its
+ *	  io_uring rings', unless the environment variable
+ *	  XTC_OSPROC_CLOSE_FDS is 1 in the parent when it spawns (2.1.16;
+ *	  the 3.0 library always closes them).  Then the child has 0, 1,
+ *	  2, and its control socket, as an exec'd child always does.  Set
+ *	  it in a program that runs code it does not trust this way.  A
+ *	  number the parent's code remembers may then name something
+ *	  else in the child; the default logger, if its sink_fd was
+ *	  closed, writes to stderr.
+ *	  A loop or an xtc_osproc_t that the parent made can be destroyed
+ *	  there (2.1.16) but not used.  Do not destroy an inherited
+ *	  xtc_xproc_t: that ends the child it names, which is the parent's.
+ *	  Leave any other inherited handle that holds a descriptor alone
+ *	  (an xtc_bdev_t, say): closing it closes what the child has under
+ *	  that number.
+ *	  Signal handlers are inherited too, except that an app armed with
+ *	  xtc_app_drain_on_signal is not drained by a SIGTERM to its child.
  */
 
 #ifndef XTC_OSPROC_H
@@ -158,8 +187,26 @@ XTC_API int xtc_osproc_isolated_spawn(const char *name,
 
 /* Parent side: send a request frame to the worker and park for its
  * reply frame (allocated with the xtc allocator; free with xtc_free).
- * max_reply caps the reply (0 = uncapped).  Returns XTC_OK, XTC_E_AGAIN
- * on timeout, or XTC_E_*.  Requires a control socket.
+ * max_reply caps the reply (0 = uncapped).  timeout_ns: -1 waits until
+ * the reply is complete, 0 tries once, a positive value bounds the whole
+ * call, the send of the request included.  0 is of little use here: the
+ * worker has had no time to answer, so the call nearly always fails, and
+ * then costs the worker (below).  Requires a control socket.  Returns
+ * XTC_OK, XTC_E_AGAIN when the wait runs out, XTC_E_INVAL for a bad
+ * argument, a worker that has closed the socket, and as below,
+ * XTC_E_RANGE for a reply over max_reply, or XTC_E_*.  After a failure
+ * *reply is NULL and *reply_len is 0, unless one of the two was NULL or
+ * req was bad.
+ *
+ * NB: a call that fails once it has begun to send, by its timeout above
+ * all, ends the handle's use for calls: the worker may still answer, and
+ * nothing in the frames would tell that reply from the next one.  Every
+ * later call returns XTC_E_INVAL.  Replace the worker (xtc_osproc_signal,
+ * _wait, _destroy, and a new spawn).  A caller killed in the call
+ * counts, and so does a second fiber that calls while the first one's
+ * call is in progress: that second call is XTC_E_INVAL and the first is
+ * not disturbed.  Through 2.1.15 the next call returned the earlier
+ * request's reply, and the timeout did not bound the send.
  *
  * PUBLIC: int xtc_osproc_call __P((xtc_osproc_t *, const void *, size_t, void **, size_t *, size_t, int64_t));
  */

@@ -272,6 +272,24 @@ xtc_log_default(void)
 	    memory_order_acquire);
 }
 
+/*
+ * PUBLIC: void __xtc_log_forked __P((unsigned, unsigned));
+ *
+ * In a forked child that has closed the descriptors lo to hi: a default
+ * logger whose sink was one of them writes to stderr instead of to
+ * whatever the child opens under that number.  Async-signal-safe.
+ */
+void
+__xtc_log_forked(unsigned lo, unsigned hi)
+{
+	xtc_log_t *log = xtc_log_default();
+
+	if (log != NULL && log->opts.sink_fd >= 0 &&
+	    (unsigned)log->opts.sink_fd >= lo &&
+	    (unsigned)log->opts.sink_fd <= hi)
+		log->opts.sink_fd = 2;
+}
+
 void
 xtc_log_vwrite(xtc_log_t *log, xtc_log_level_t lvl,
                const char *fmt, va_list ap)

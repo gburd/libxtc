@@ -24,7 +24,11 @@
  *	    after one): no child outlives it, it reports !alive, and
  *	    xtc_sup_join frees it.  2.1.1 ran the shutdown inline after the
  *	    receive loop, so a kill left the children running and alive=1
- *	    (planted as SUP_NOHOOK).
+ *	    (planted as SUP_NOHOOK);
+ *	  - a RESPAWN THAT FAILS for want of memory is another death of the
+ *	    child: after two failures the third try brings it back, and
+ *	    when every try fails the supervisor gives up once they have
+ *	    spent its budget (planted as SUP_RESPAWN_LOST).
  *
  *	Each scenario is a pure function of the seed (the crash timing is
  *	drawn from the sim RNG), so a repeated seed reproduces the exact
@@ -47,6 +51,7 @@
 #include "xtc_orc.h"
 #include "xtc_inspect.h"
 #include "xtc_sim.h"
+#include "os_alloc.h" /* __os_alloc_set_hook: fail a respawn */
 
 #define N_LOOPS 2
 #define N_KIDS  4
@@ -58,6 +63,26 @@ static atomic_int g_running; /* kids alive (their exit hook decrements) */
 static int g_join_rc;        /* the scenario's final xtc_sup_join */
 static xtc_pid_t  g_pids[N_KIDS];
 static xtc_supervisor_t *g_sup;
+
+/* Respawns the reaper makes fail, those still to fail, and those that
+ * have.  A spawn's first allocation is its proc, whose size run_scenario
+ * learns from a spawn, so nothing else fails. */
+static int g_nomem, g_fail, g_failed;
+static size_t g_proc_size;
+static int g_outlived; /* the supervisor was alive when told to stop */
+
+static void *
+fail_calloc(size_t n, size_t sz)
+{
+	if (g_proc_size == 0)
+		g_proc_size = n * sz;
+	if (g_fail > 0 && n * sz == g_proc_size) {
+		g_fail--;
+		g_failed++;
+		return NULL;
+	}
+	return calloc(n, sz);
+}
 
 static void
 kid_gone(void *arg)
@@ -109,10 +134,12 @@ reaper(void *arg)
 		(void)xtc_proc_sleep(1000 * 1000LL);
 	}
 	v = g_pids[ra->victim];
+	g_fail = g_nomem;
 	if (!xtc_pid_is_none(v))
 		(void)xtc_exit_pid(v, ra->reason);
 
 	(void)xtc_proc_sleep(ra->settle_ns);
+	g_outlived = g_sup != NULL && xtc_sup_alive(g_sup);
 	if (g_sup != NULL)
 		(void)xtc_sup_stop(g_sup);
 }
@@ -218,6 +245,7 @@ run_scenario(uint64_t seed, xtc_restart_strategy_t strat,
 	}
 	atomic_store(&g_running, 0);
 	g_sup = NULL;
+	g_fail = g_failed = g_outlived = 0;
 
 	if (xtc_exec_init(&e, N_LOOPS) != XTC_OK)
 		return -1;
@@ -254,7 +282,9 @@ run_scenario(uint64_t seed, xtc_restart_strategy_t strat,
 	} else {
 		ra.victim = victim;
 		ra.reason = reason;
-		ra.settle_ns = 20 * 1000 * 1000LL;   /* 20 ms settle */
+		/* 20 ms settle, or time for the retries of a respawn. */
+		ra.settle_ns = (g_nomem ? 900 : 20) * 1000 * 1000LL;
+		g_proc_size = 0;
 		(void)xtc_proc_spawn(xtc_exec_loop(e, 1), reaper, &ra,
 		    NULL, NULL);
 	}
@@ -302,10 +332,17 @@ int
 main(int argc, char **argv)
 {
 	uint64_t base = 0x5570; /* "Sup" */
+	struct __os_alloc_hook hook;
 	int n = 16, i, fails = 0;
 
 	if (argc > 1) base = strtoull(argv[1], NULL, 0);
 	if (argc > 2) n = atoi(argv[2]);
+
+	if (__os_alloc_get_hook(&hook) != XTC_OK)
+		return 1;
+	hook.calloc = fail_calloc;
+	if (__os_alloc_set_hook(&hook) != XTC_OK)
+		return 1;
 
 	printf("== supervisor-strategy DST: %d seeds from base 0x%llx ==\n",
 	    n, (unsigned long long)base);
@@ -390,6 +427,40 @@ main(int argc, char **argv)
 			pass = 0;
 		}
 
+		/* --- A RESPAWN FAILS twice: the child comes back at the
+		 * third try, and the death and both failures count. */
+		g_nomem = 2;
+		rc = run_scenario(seed, XTC_SUP_ONE_FOR_ONE,
+		    XTC_RESTART_PERMANENT, 0, 99, 10, 0, 0, &alive, &restarts,
+		    &st);
+		if (rc != XTC_OK || g_failed != 2 || !g_outlived ||
+		    atomic_load(&g_spawns[0]) != 2 || restarts != 3) {
+			printf("  seed 0x%016llx: a child whose restart failed "
+			       "was lost (starts=%d failed=%d restarts=%d "
+			       "rc=%d)\n",
+			    (unsigned long long)seed,
+			    atomic_load(&g_spawns[0]), g_failed, restarts, rc);
+			pass = 0;
+		}
+
+		/* --- EVERY RESPAWN FAILS: the death and two failures are
+		 * one more than max_restarts = 2, so it gives up. --- */
+		g_nomem = 1000;
+		rc = run_scenario(seed, XTC_SUP_ONE_FOR_ONE,
+		    XTC_RESTART_PERMANENT, 0, 99, 2, 0, 0, &alive, &restarts,
+		    &st);
+		g_nomem = 0;
+		if (rc != XTC_OK || g_failed != 2 || g_outlived || alive ||
+		    atomic_load(&g_spawns[0]) != 1 || restarts != 3) {
+			printf("  seed 0x%016llx: no give-up when every respawn "
+			       "failed (starts=%d failed=%d restarts=%d "
+			       "outlived=%d rc=%d)\n",
+			    (unsigned long long)seed,
+			    atomic_load(&g_spawns[0]), g_failed, restarts,
+			    g_outlived, rc);
+			pass = 0;
+		}
+
 		/* --- REPLAY: the ONE_FOR_ALL scenario reproduces. --- */
 		rc = run_scenario(seed, XTC_SUP_ONE_FOR_ALL,
 		    XTC_RESTART_PERMANENT, 1, 99, 10, 0, 0, &alive, &restarts,
@@ -413,7 +484,8 @@ main(int argc, char **argv)
 		printf(
 		    "OK: supervisor-strategy DST -- %d seeds, all strategy/"
 		    "policy/intensity invariants hold, a supervisor killed at "
-		    "a seeded step takes its children with it, and replay\n",
+		    "a seeded step takes its children with it, a failed "
+		    "respawn is tried again or ends it, and replay\n",
 		    n);
 		return 0;
 	}

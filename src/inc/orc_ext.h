@@ -4,6 +4,7 @@
 #ifndef ORC_EXT_H
 #define ORC_EXT_H
 
+int __xtc_osproc_fds_gone __P((const xtc_osproc_t *));
 int __xtc_sup_abandon_wait __P((xtc_supervisor_t *));
 int __xtc_sup_start_ex __P((xtc_loop_t *, const xtc_sup_opts_t *, const xtc_child_spec_t *, int, void (*)(void *), void *, xtc_supervisor_t **));
 int xtc_launch __P((xtc_loop_t *, xtc_launch_fn, void *, int64_t, const xtc_launch_opts_t *, intptr_t *));
@@ -17,6 +18,7 @@ int xtc_tnt_start __P((const xtc_tnt_spec_t *));
 uint8_t xtc_tnt_shard_id __P((void));
 void *xtc_tnt_recv_take __P((xtc_tnt_message_t *));
 void *xtc_tnt_scratch_arena __P((size_t));
+void __xtc_app_forked __P((void));
 void __xtc_sup_loop_gone __P((xtc_supervisor_t *));
 void xtc_tnt_register_timer __P((uint64_t, uint16_t));
 void xtc_tnt_stop __P((void));

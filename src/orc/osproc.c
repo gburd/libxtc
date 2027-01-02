@@ -41,6 +41,16 @@ extern char **environ;   /* POSIX: the application declares it */
 #include <sys/syscall.h>
 #endif
 
+/* What the library remembers of the parent's (app.c, log.c), and the
+ * io_uring rings. */
+int __xtc_io_forked(int closed);
+void __xtc_app_forked(void);
+void __xtc_log_forked(unsigned lo, unsigned hi);
+
+/* Goes up in a child that closed its parent's descriptors: a handle made
+ * before that (xtc_osproc.fd_gen) holds numbers that are not its own. */
+static int g_fd_gen;
+
 /* Close every file descriptor at or above `from`, EXCEPT `keep` (or -1
  * for none), just before execvp() so the exec'd image does not inherit
  * the parent's event-loop fds, listening/connected sockets, TLS
@@ -84,12 +94,26 @@ loop:
 	}
 }
 
+/* Whether a forked callback closes the descriptors it inherited, which
+ * on this line the program asks for.  Called in the parent: a child may
+ * not read the environment before it execs. */
+static int
+__fn_closes_fds(void)
+{
+	char e[2];
+
+	return __os_env_get("XTC_OSPROC_CLOSE_FDS", e, sizeof e) == XTC_OK &&
+	    e[0] == '1';
+}
+
 struct xtc_osproc {
 	pid_t pid;
 	int   ctrl_fd;     /* parent end of the control socket, or -1 */
 	int   pidfd;       /* Linux pidfd for pollable exit, or -1 */
 	int   reaped;      /* 1 once waitpid has collected the child */
 	int   status;      /* raw waitpid status, valid when reaped */
+	_Atomic int in_call; /* see xtc_osproc_call */
+	int   fd_gen;      /* g_fd_gen when it was made */
 
 	/* Deterministic-simulation model.  Under sim there is no real OS
 	 * process (a fork'd child runs on the real scheduler/clock, outside
@@ -318,8 +342,9 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 	const xtc_osproc_opts_t *opts = &o;
 	struct xtc_osproc *p;
 	struct exec_prep xp;
+	sigset_t all, old;
 	int sv[2] = { -1, -1 };
-	int rc;
+	int rc, close_fds;
 	pid_t pid;
 
 	memset(&xp, 0, sizeof xp);
@@ -337,6 +362,7 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 	p->pid = -1;
 	p->ctrl_fd = -1;
 	p->pidfd = -1;
+	p->fd_gen = g_fd_gen;
 
 	/* Deterministic simulation: model the fn-callback child as an
 	 * in-process fiber with a simulated lifecycle (FoundationDB's
@@ -414,7 +440,14 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 		return rc;
 	}
 
+	close_fds = opts->fn != NULL && __fn_closes_fds();
+	/* No signal reaches the child before it has forgotten the parent's
+	 * handlers (__xtc_app_forked). */
+	sigfillset(&all);
+	(void)pthread_sigmask(SIG_SETMASK, &all, &old);
 	pid = fork();
+	if (pid != 0)
+		(void)pthread_sigmask(SIG_SETMASK, &old, NULL);
 	if (pid < 0) {
 		if (sv[0] >= 0) { (void)close(sv[0]); (void)close(sv[1]); }
 		__exec_prep_free(&xp);
@@ -425,6 +458,7 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 	if (pid == 0) {
 		/* ---- child ---- async-signal-safe only until exec/fn ---- */
 		int child_fd = -1;
+		__xtc_app_forked();
 		/* Reset the signal mask to a clean default.  The parent was a
 		 * proc fiber, whose ucontext uc_sigmask blocks all signals
 		 * (except the preemption timer) so process-directed signals do
@@ -443,8 +477,18 @@ xtc_osproc_spawn(const xtc_osproc_opts_t *uopts, xtc_osproc_t **out)
 			(void)close(sv[0]);     /* parent end */
 			child_fd = sv[1];
 		}
+		if (close_fds) {
+			/* The callback may reuse the numbers, so what
+			 * remembers one must forget it. */
+			__xtc_log_forked(3, ~0U);
+			g_fd_gen++;
+			__child_close_fds_from(3, child_fd);
+		}
 		if (opts->fn != NULL) {
-			int r = opts->fn(child_fd, opts->arg);
+			int r;
+			if (__xtc_io_forked(close_fds) != XTC_OK)
+				_exit(127);
+			r = opts->fn(child_fd, opts->arg);
 			_exit(r & 0xff);
 		}
 		/* exec path.  The control fd (intentionally not CLOEXEC) is
@@ -597,6 +641,18 @@ xtc_osproc_wait(xtc_osproc_t *p, int *status, int64_t timeout_ns)
 	}
 }
 
+/*
+ * Whether p came with the fork to a child that closed its descriptors:
+ * their numbers name whatever this process has opened since.
+ *
+ * PUBLIC: int __xtc_osproc_fds_gone __P((const xtc_osproc_t *));
+ */
+int
+__xtc_osproc_fds_gone(const xtc_osproc_t *p)
+{
+	return p->fd_gen != g_fd_gen;
+}
+
 void
 xtc_osproc_destroy(xtc_osproc_t *p)
 {
@@ -609,9 +665,9 @@ xtc_osproc_destroy(xtc_osproc_t *p)
 		__os_free(p);
 		return;
 	}
-	if (p->ctrl_fd >= 0)
+	if (p->ctrl_fd >= 0 && !__xtc_osproc_fds_gone(p))
 		(void)close(p->ctrl_fd);
-	if (p->pidfd >= 0)
+	if (p->pidfd >= 0 && !__xtc_osproc_fds_gone(p))
 		(void)close(p->pidfd);
 	/* Best-effort reap so an already-exited child does not linger as a
 	 * zombie; a still-running child is left for the caller. */
@@ -636,18 +692,53 @@ xtc_osproc_isolated_spawn(const char *name, int (*fn)(int, void *),
 	return xtc_osproc_spawn(&o, out);
 }
 
+/* io_net.c */
+int __xtc_net_send_frame_deadline(int fd, const void *buf, size_t len,
+    int64_t deadline_ns);
+
+/*
+ * The frames carry no request id (a worker may write them by hand), so
+ * the only thing that pairs a reply with its request is that the channel
+ * holds no other.  p->in_call is therefore set from before the first
+ * byte is sent until the reply is complete.  Any other way out of the
+ * call, the caller killed in its wait included, leaves it set, and the
+ * handle answers XTC_E_INVAL from then on rather than hand a later
+ * request an earlier one's reply.
+ */
 int
 xtc_osproc_call(xtc_osproc_t *p, const void *req, size_t req_len,
                 void **reply, size_t *reply_len, size_t max_reply,
                 int64_t timeout_ns)
 {
+	int64_t deadline = -1, now = 0, left = timeout_ns;
 	int fd, rc;
-	if (p == NULL) return XTC_E_INVAL;
+
+	if (p == NULL || reply == NULL || reply_len == NULL ||
+	    (req == NULL && req_len > 0) || req_len > 0xFFFFFFFFu)
+		return XTC_E_INVAL;
+	*reply = NULL;
+	*reply_len = 0;
 	fd = xtc_osproc_ctrl_fd(p);
 	if (fd < 0) return XTC_E_INVAL;
-	if ((rc = xtc_net_send_frame(fd, req, req_len)) != XTC_OK)
-		return rc;
-	return xtc_net_recv_frame(fd, reply, reply_len, max_reply, timeout_ns);
+	if (atomic_exchange_explicit(&p->in_call, 1,
+	        memory_order_acq_rel))
+		return XTC_E_INVAL;
+	if (timeout_ns >= 0) {
+		(void)__os_clock_mono(&now);
+		deadline = timeout_ns > INT64_MAX - now ? INT64_MAX :
+		    now + timeout_ns;
+	}
+	rc = __xtc_net_send_frame_deadline(fd, req, req_len, deadline);
+	if (rc == XTC_OK) {
+		if (timeout_ns > 0) {
+			(void)__os_clock_mono(&now);
+			left = deadline > now ? deadline - now : 0;
+		}
+		rc = xtc_net_recv_frame(fd, reply, reply_len, max_reply, left);
+	}
+	if (rc == XTC_OK)
+		atomic_store_explicit(&p->in_call, 0, memory_order_release);
+	return rc;
 }
 
 int

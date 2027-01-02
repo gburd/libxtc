@@ -3,20 +3,27 @@
  * Use of this source code is governed by the ISC License.
  *
  * test/sim/test_sim_forged_down.c
- *	Deterministic Simulation Testing of the library's DOWN receivers
- *	against user messages shaped like a DOWN.  A DOWN's byte layout is
- *	public ({'D', ref, pid, reason, exit_kind}, packed), so an ordinary
- *	xtc_send of those bytes must never be taken for a death: only the
- *	DOWN the library sends counts.
+ *	Deterministic Simulation Testing of the library's receivers against
+ *	user messages shaped like the library's own.  A DOWN's byte layout
+ *	is public ({'D', ref, pid, reason, exit_kind}, packed), so an
+ *	ordinary xtc_send of those bytes must never be taken for a death:
+ *	only the DOWN the library sends counts.  The same holds for the
+ *	frames of xtc_svr_call, xtc_fsm_call and xtc_sup_add_child and
+ *	their replies: an ordinary message may hold any bytes, and call tags
+ *	count up from 1.
  *
  *	Per seed, on three loops with seeded cross-loop latency: a
  *	supervisor (one_for_one) over N_KIDS permanent children, a registry
- *	reaper, and N_NAMED procs that name themselves with XTC_REG_MONITOR.
- *	Rogue procs on every loop send seeded bursts of forged DOWNs, naming
- *	live children (to the supervisor) and live named procs (to the
- *	reaper), at seeded times, mixed with ordinary 'D'-led junk.  Midway
- *	one child crashes for real at a seeded time, so a real DOWN is in
- *	flight among the forged ones.
+ *	reaper, N_NAMED procs that register with xtc_reg_register_mon, and
+ *	N_CALLERS procs that call a server and a state machine.  Rogue procs
+ *	on every loop send seeded bursts of forged DOWNs, naming live
+ *	children (to the supervisor) and live named procs (to the reaper),
+ *	at seeded times, mixed with ordinary 'D'-led junk, and with them
+ *	forged replies carrying the callers' next tags, forged calls (to the
+ *	server and the machine), and forged add_child requests (to the
+ *	supervisor), each in the layout through 2.1.15 and in the
+ *	current one.  Midway one child crashes for real at a seeded time, so
+ *	a real DOWN is in flight among the forged ones.
  *
  *	Invariants (per seed):
  *	  (a) the supervisor restarted exactly the one child that crashed,
@@ -25,8 +32,14 @@
  *	  (b) every named proc's name is still registered to it at the end
  *	      (planted as REG_FORGED_DOWN: "a forged DOWN dropped a live
  *	      name");
- *	  (c) the run quiesces;
- *	  (d) REPLAY: the same seed gives the same counts and state hash.
+ *	  (c) every call got its own answer, handle_call and event() saw only
+ *	      the callers' requests, and every other message the server was
+ *	      sent reached handle_info (planted as SVR_FORGED_REPLY,
+ *	      SVR_FORGED_CALL and FSM_FORGED);
+ *	  (d) the supervisor ran no function a forged add_child request
+ *	      named (planted as SUP_FORGED_ADD);
+ *	  (e) the run quiesces;
+ *	  (f) REPLAY: the same seed gives the same counts and state hash.
  *
  *	argv: [base [count]] -- seeds base+1 .. base+count (default 0 16).
  */
@@ -41,10 +54,12 @@
 
 #include "xtc.h"
 #include "xtc_exec.h"
+#include "xtc_fsm.h"
 #include "xtc_inspect.h"
 #include "xtc_orc.h"
 #include "xtc_proc.h"
 #include "xtc_reg.h"
+#include "xtc_svr.h"
 #include "xtc_int.h" /* XTC_PACK_PUSH: the packed DOWN shape */
 #include "xtc_sim.h"
 
@@ -52,6 +67,8 @@
 #define N_KIDS 4
 #define N_NAMED 3
 #define N_ROGUES 3
+#define N_CALLERS 2
+#define N_CALLS 20
 #define MS (1000LL * 1000)
 
 XTC_PACK_PUSH
@@ -62,6 +79,21 @@ struct fake_down {
 	int reason;
 	uint8_t exit_kind;
 } XTC_PACKED;
+/* sup.c's add_child request, and the same after the 'A' byte that made
+ * it one through 2.1.15.  Declared as there: packed by MSVC only. */
+struct fake_add {
+	xtc_pid_t reply;
+	xtc_loop_t *reply_loop;
+	uint32_t tag;
+	xtc_child_spec_t spec;
+};
+struct fake_add_old {
+	uint8_t kind;
+	xtc_pid_t reply;
+	xtc_loop_t *reply_loop;
+	uint32_t tag;
+	xtc_child_spec_t spec;
+};
 XTC_PACK_POP
 
 static xtc_exec_t *g_e;
@@ -74,6 +106,15 @@ static int g_starts[N_KIDS];
 static int g_crash_kid; /* the child that crashes for real */
 static int64_t g_crash_at;
 static int g_stop, g_rogues_done, g_forged, g_lost_names, g_done;
+static xtc_svr_t *g_svr;
+static xtc_fsm_t *g_fsm;
+static xtc_pid_t g_caller[N_CALLERS];
+static int g_callers_done;
+static uint64_t g_svr_tag, g_fsm_tag; /* calls so far, all seeds: the tags */
+static int g_bad_svr, g_bad_fsm;      /* calls with a wrong answer */
+static int g_bad_req, g_bad_event;    /* requests no caller made */
+static int g_svr_sent, g_svr_info;    /* other messages to the server */
+static int g_evil;                    /* runs of a forged child fn */
 
 static void
 kid(void *arg)
@@ -111,6 +152,93 @@ struct find {
 
 static xtc_atomic_pid_t g_others[N_ROGUES + 1]; /* rogues + coordinator */
 
+/* A caller's request is one long; the server and the machine answer it
+ * plus 1 and plus 2. */
+static int
+svr_call(void *st, const void *req, size_t n, xtc_svr_call_t *call)
+{
+	long v = -1;
+
+	(void)st;
+	if (n == sizeof v)
+		memcpy(&v, req, sizeof v);
+	else
+		g_bad_req++;
+	v += 1;
+	(void)xtc_svr_reply(call, &v, sizeof v);
+	return XTC_SVR_CONTINUE;
+}
+
+static int
+svr_info(void *st, const void *msg, size_t n)
+{
+	(void)st;
+	(void)msg;
+	(void)n;
+	g_svr_info++;
+	return XTC_SVR_CONTINUE;
+}
+
+static xtc_fsm_result_t
+fsm_event(void *st, int cur, const void *msg, size_t n, xtc_fsm_call_t *call)
+{
+	xtc_fsm_result_t r = { XTC_FSM_KEEP, 0, 0 };
+	long v = -1;
+
+	(void)st;
+	(void)cur;
+	if (call == NULL || n != sizeof v) {
+		g_bad_event++;
+		return r;
+	}
+	memcpy(&v, msg, sizeof v);
+	v += 2;
+	(void)xtc_fsm_reply(call, &v, sizeof v);
+	return r;
+}
+
+static void
+caller(void *arg)
+{
+	long v, got;
+	void *rep;
+	size_t n;
+	int i, rc;
+
+	for (i = 0; i < N_CALLS; i++) {
+		v = (long)(intptr_t)arg * 1000 + i;
+		rep = NULL;
+		n = 0;
+		got = -1;
+		if (i % 2 == 0) {
+			g_svr_tag++;
+			rc = xtc_svr_call(xtc_svr_pid(g_svr), &v, sizeof v,
+			    &rep, &n, -1);
+		} else {
+			g_fsm_tag++;
+			rc = xtc_fsm_call(xtc_fsm_pid(g_fsm), &v, sizeof v,
+			    &rep, &n, -1);
+		}
+		if (rc == XTC_OK && n == sizeof got)
+			memcpy(&got, rep, sizeof got);
+		xtc_free(rep);
+		if (i % 2 == 0)
+			g_bad_svr += got != v + 1;
+		else
+			g_bad_fsm += got != v + 2;
+		(void)xtc_proc_sleep(
+		    (int64_t)__xtc_sim_rng_range(XTC_SIM_RNG_APP, 2) * MS);
+	}
+	g_callers_done++;
+}
+
+static void
+evil_child(void *arg)
+{
+	(void)arg;
+	g_evil++;
+}
+
 static int
 is_ours(xtc_pid_t p)
 {
@@ -124,7 +252,12 @@ is_ours(xtc_pid_t p)
 	for (i = 0; i <= N_ROGUES; i++)
 		if (xtc_pid_eq(p, xtc_atomic_pid_load(&g_others[i])))
 			return 1;
-	return xtc_pid_eq(p, g_reaper);
+	for (i = 0; i < N_CALLERS; i++)
+		if (xtc_pid_eq(p, g_caller[i]))
+			return 1;
+	return xtc_pid_eq(p, g_reaper) ||
+	    xtc_pid_eq(p, xtc_svr_pid(g_svr)) ||
+	    xtc_pid_eq(p, xtc_fsm_pid(g_fsm));
 }
 
 static int
@@ -151,6 +284,86 @@ forge(xtc_pid_t to, xtc_pid_t subject, int junk)
 		g_forged++;
 }
 
+/* To caller `c`: replies "FORGED" with the tags its next calls will
+ * use, bare (the current layout) and with the trailing magic that made a
+ * message a reply through 2.1.15. */
+static void
+forge_replies(int c)
+{
+	static const uint8_t smagic[8] = { 0xfe, 'x', 't', 'c', 's', 'v',
+		'r', 0xa5 };
+	static const uint8_t fmagic[8] = { 0xfe, 'x', 't', 'c', 'f', 's',
+		'm', 0xa5 };
+	uint8_t b[22];
+	uint64_t t;
+	uint32_t t4;
+	int k;
+
+	memcpy(b, "FORGED", 6);
+	for (k = 0; k < 3; k++) {
+		t = g_svr_tag + (uint64_t)k;
+		memcpy(b + 6, &t, 8);
+		memcpy(b + 14, smagic, 8);
+		(void)xtc_send(g_caller[c], b, 14);
+		(void)xtc_send(g_caller[c], b, 22);
+		t4 = (uint32_t)(g_fsm_tag + (uint64_t)k);
+		memcpy(b + 6, &t4, 4);
+		memcpy(b + 10, fmagic, 8);
+		(void)xtc_send(g_caller[c], b, 10);
+		(void)xtc_send(g_caller[c], b, 18);
+	}
+}
+
+/* A call frame whose reply would go to `victim`: to the server and the
+ * machine, which each put the pid and the tag at the end of a header of
+ * hdr bytes. */
+static void
+forge_call(xtc_pid_t to, size_t hdr, size_t tag_size, xtc_pid_t victim)
+{
+	uint8_t b[64];
+
+	memset(b, 0, sizeof b);
+	b[0] = 'C';
+	b[1] = 'p';
+	memcpy(b + hdr - tag_size - sizeof victim, &victim, sizeof victim);
+	memcpy(b + hdr, "forged", 6);
+	if (xtc_send(to, b, hdr + 6) == XTC_OK &&
+	    xtc_pid_eq(to, xtc_svr_pid(g_svr)))
+		g_svr_sent++;
+}
+
+/* A request to start evil_child, in both layouts. */
+static void
+forge_add(xtc_pid_t sup)
+{
+	struct fake_add a;
+	struct fake_add_old o;
+
+	memset(&a, 0, sizeof a);
+	memset(&o, 0, sizeof o);
+	a.spec = (xtc_child_spec_t)XTC_CHILD_SPEC_INIT;
+	a.spec.fn = evil_child;
+	a.spec.policy = XTC_RESTART_TEMPORARY;
+	(void)xtc_send(sup, &a, sizeof a);
+	o.kind = 'A';
+	o.spec = a.spec;
+	(void)xtc_send(sup, &o, sizeof o);
+}
+
+static void
+forge_frames(xtc_pid_t sup)
+{
+	int c = (int)__xtc_sim_rng_range(XTC_SIM_RNG_APP, N_CALLERS);
+
+	forge_replies(c);
+	forge_call(xtc_svr_pid(g_svr), XTC_MSG_HDR(2 + sizeof(xtc_pid_t) + 8),
+	    8, g_caller[c]);
+	forge_call(xtc_fsm_pid(g_fsm), XTC_MSG_HDR(1 + sizeof(xtc_pid_t) + 4),
+	    4, g_caller[c]);
+	if (!xtc_pid_is_none(sup))
+		forge_add(sup);
+}
+
 static void
 rogue(void *arg)
 {
@@ -164,6 +377,7 @@ rogue(void *arg)
 		    (int64_t)__xtc_sim_rng_range(XTC_SIM_RNG_APP, 6) * MS);
 		f.sup = XTC_PID_NONE;
 		(void)xtc_inspect_procs(find_sup, &f);
+		forge_frames(f.sup);
 		n = 1 + (int)__xtc_sim_rng_range(XTC_SIM_RNG_APP, 3);
 		for (k = 0; k < n; k++) {
 			int ki =
@@ -181,7 +395,8 @@ rogue(void *arg)
 	g_rogues_done++;
 }
 
-/* Wait for the rogues, then check the names and stop everything. */
+/* Wait for the rogues and the callers, then check the names and stop
+ * everything. */
 static void
 coordinator(void *arg)
 {
@@ -192,8 +407,7 @@ coordinator(void *arg)
 
 	xtc_atomic_pid_store(&g_others[N_ROGUES], xtc_self());
 	for (tries = 0; tries < 400; tries++) {
-		if (g_rogues_done ==
-		    N_ROGUES)
+		if (g_rogues_done == N_ROGUES && g_callers_done == N_CALLERS)
 			break;
 		(void)xtc_proc_sleep(MS);
 	}
@@ -206,8 +420,36 @@ coordinator(void *arg)
 	}
 	g_stop = 1;
 	(void)xtc_sup_stop(g_sup);
+	(void)xtc_svr_stop(g_svr);
+	(void)xtc_fsm_stop(g_fsm);
 	(void)xtc_exit_pid(g_reaper, 1);
 	g_done = 1;
+}
+
+static int
+start_called(void)
+{
+	xtc_svr_callbacks_t scb = XTC_SVR_CALLBACKS_INIT;
+	xtc_fsm_callbacks_t fcb = XTC_FSM_CALLBACKS_INIT;
+	int i;
+
+	g_bad_svr = g_bad_fsm = g_bad_req = g_bad_event = 0;
+	g_svr_sent = g_svr_info = g_evil = g_callers_done = 0;
+	scb.handle_call = svr_call;
+	scb.handle_info = svr_info;
+	fcb.event = fsm_event;
+	if (xtc_svr_start(xtc_exec_loop(g_e, 0), &scb, NULL, NULL, &g_svr) !=
+	        XTC_OK ||
+	    xtc_fsm_start(xtc_exec_loop(g_e, 1), &fcb, NULL, 0, NULL,
+	        &g_fsm) != XTC_OK)
+		return -1;
+	for (i = 0; i < N_CALLERS; i++)
+		if (xtc_proc_spawn(xtc_exec_loop(g_e,
+		                       (unsigned)(1 + i % (N_LOOPS - 1))),
+		        caller, (void *)(intptr_t)i, NULL, &g_caller[i]) !=
+		    XTC_OK)
+			return -1;
+	return 0;
 }
 
 static int
@@ -252,6 +494,8 @@ run_one(uint64_t seed, int *out_restarts, uint64_t *out_state)
 	if (xtc_sup_start(xtc_exec_loop(g_e, 0), &so, kids, N_KIDS, &g_sup) !=
 	    XTC_OK)
 		return -1;
+	if (start_called() != 0)
+		return -1;
 	for (i = 0; i < N_ROGUES; i++)
 		(void)xtc_proc_spawn(xtc_exec_loop(g_e,
 		                         (unsigned)(i % N_LOOPS)),
@@ -263,16 +507,52 @@ run_one(uint64_t seed, int *out_restarts, uint64_t *out_state)
 	*out_restarts = xtc_sup_n_restarts(g_sup);
 	*out_state = xtc_sim_state_hash(g_e);
 	(void)xtc_sup_join(g_sup, 0);
+	(void)xtc_svr_join(g_svr, 0);
+	(void)xtc_fsm_join(g_fsm, 0);
 	(void)xtc_exec_fini(g_e);
 	xtc_reg_destroy(g_reg);
 	return rc;
 }
 
-/* 1 iff the seed's run met (a)-(c); prints what failed. */
+/* 1 iff the seed's run met (c) and (d); prints what failed. */
+static int
+check_frames(uint64_t k)
+{
+	unsigned long long s = (unsigned long long)k;
+	int pass = 1;
+
+	if (g_bad_svr != 0) {
+		printf("  seed %llu: a forged message answered an "
+		       "xtc_svr_call (%d of %d)\n",
+		    s, g_bad_svr, N_CALLERS * N_CALLS / 2);
+		pass = 0;
+	}
+	if (g_bad_req != 0 || g_svr_info != g_svr_sent) {
+		printf("  seed %llu: a forged call reached handle_call (%d; "
+		       "%d of %d other messages reached handle_info)\n",
+		    s, g_bad_req, g_svr_info, g_svr_sent);
+		pass = 0;
+	}
+	if (g_bad_fsm != 0 || g_bad_event != 0) {
+		printf("  seed %llu: a forged message passed for the "
+		       "machine's (%d wrong answers, %d strange events)\n",
+		    s, g_bad_fsm, g_bad_event);
+		pass = 0;
+	}
+	if (g_evil != 0) {
+		printf("  seed %llu: a forged add_child request started a "
+		       "child (%d)\n",
+		    s, g_evil);
+		pass = 0;
+	}
+	return pass;
+}
+
+/* 1 iff the seed's run met (a)-(e); prints what failed. */
 static int
 check_one(uint64_t k, int rc, int restarts)
 {
-	int i, pass = 1, extra = 0;
+	int i, pass = check_frames(k), extra = 0;
 
 	for (i = 0; i < N_KIDS; i++)
 		extra += g_starts[i] - (i == g_crash_kid ? 2 : 1);
@@ -336,7 +616,8 @@ main(int argc, char **argv)
 	}
 	printf("OK: forged DOWN DST -- %d seeds, %d forged DOWNs to a "
 	       "supervisor and a reaper across 3 loops with latency, one real "
-	       "crash each: only it restarted, every name kept, all replay\n",
+	       "crash each: only it restarted, every name kept; every call "
+	       "answered by its server or machine; all replay\n",
 	    n, forged);
 	return 0;
 }

@@ -29,6 +29,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <liburing.h>
@@ -709,6 +710,81 @@ __tier_injected(unsigned fl)
 	    xtc_inject_check("io.uring.no_defer");
 }
 
+/* io_uring_queue_init_params for a ring in a listed xtc_io, never in a
+ * local, and under the list's lock: so a forked child finds every ring
+ * mapped in it (__xtc_io_forked).  A ring that is not mapped is all
+ * zero. */
+static int
+__ring_map(struct io_uring *ring, unsigned entries, struct io_uring_params *prm)
+{
+	int rc;
+
+	(void)__xtc_mtx_lock(&__xtc_ios_lock);
+	rc = io_uring_queue_init_params(entries, ring, prm);
+	if (rc < 0)
+		memset(ring, 0, sizeof *ring);
+	(void)__xtc_mtx_unlock(&__xtc_ios_lock);
+	return rc;
+}
+
+static void
+__ring_unmap(struct io_uring *ring)
+{
+	(void)__xtc_mtx_lock(&__xtc_ios_lock);
+	io_uring_queue_exit(ring);
+	memset(ring, 0, sizeof *ring);
+	(void)__xtc_mtx_unlock(&__xtc_ios_lock);
+}
+
+/* Put blank private pages where the n bytes at p are mapped. */
+static int
+__blank(void *p, size_t n)
+{
+	if (mmap(p, n, PROT_READ | PROT_WRITE,
+	        MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED)
+		return XTC_E_INTERNAL;
+	return XTC_OK;
+}
+
+/* Take a ring from a forked child: its memory, and the descriptor with
+ * which the child could map that again. */
+static int
+__ring_take(struct io_uring *ring)
+{
+	int rc;
+
+	if (ring->sq.sqes == NULL)
+		return XTC_OK; /* not mapped */
+	rc = __blank(ring->sq.sqes,
+	    ring->sq.ring_entries * sizeof(struct io_uring_sqe));
+	if (rc == XTC_OK)
+		rc = __blank(ring->sq.ring_ptr, ring->sq.ring_sz);
+	if (rc == XTC_OK && ring->cq.ring_ptr != ring->sq.ring_ptr)
+		rc = __blank(ring->cq.ring_ptr, ring->cq.ring_sz);
+	(void)close(ring->ring_fd);
+	ring->ring_fd = ring->enter_ring_fd = -1;
+	return rc;
+}
+
+/*
+ * Take an io's rings from a forked child (__xtc_io_forked).  They are
+ * shared mappings, so a fork does not copy them, and a child that writes
+ * there forges the parent's completions, whose user_data the parent
+ * follows as a pointer.  Anything but XTC_OK: one may still be shared.
+ * System calls only.
+ *
+ * PUBLIC: int __xtc_io_rings_take __P((xtc_io_t *));
+ */
+int
+__xtc_io_rings_take(xtc_io_t *io)
+{
+	int rc = __ring_take(&io->ring);
+
+	/* File I/O in flight is the parent's, and ends in its memory. */
+	io->n_aio = io->n_aio_queued = 0;
+	return rc == XTC_OK ? __ring_take(&io->preempt_ring) : rc;
+}
+
 /*
  * Create *ring with the first of tiers[0..n-1] the kernel accepts
  * (EINVAL = an unknown flag: try the next); *got returns the set used.
@@ -730,8 +806,7 @@ __ring_setup(struct io_uring *ring, unsigned cq_entries, int retries,
 		if (__tier_injected(tiers[t]))
 			rc = -EINVAL;
 		else
-			rc = io_uring_queue_init_params(XTC_URING_SQ_ENTRIES,
-			    ring, &prm);
+			rc = __ring_map(ring, XTC_URING_SQ_ENTRIES, &prm);
 		if (rc == -EINVAL && t + 1 < n) {
 			t++;          /* older kernel: next tier */
 			k--;
@@ -857,7 +932,6 @@ __own(xtc_io_t *io, int run)
 static int
 __ring_rebind(xtc_io_t *io, int want_defer)
 {
-	struct io_uring nr;
 	struct __xtc_uring_fd *p, *n;
 	unsigned tiers[2], got = 0;
 	int i, rc, nt = 0;
@@ -868,12 +942,11 @@ __ring_rebind(xtc_io_t *io, int want_defer)
 		tiers[nt++] = XTC_URING_DEFER;
 	tiers[nt++] = io->ring_flags;
 	/* Old ring first: the memlock budget may not fit two. */
-	io_uring_queue_exit(&io->ring);
-	rc = __ring_setup(&nr, XTC_URING_CQ_ENTRIES, XTC_URING_INIT_RETRIES,
-	    tiers, nt, &got);
+	__ring_unmap(&io->ring);
+	rc = __ring_setup(&io->ring, XTC_URING_CQ_ENTRIES,
+	    XTC_URING_INIT_RETRIES, tiers, nt, &got);
 	if (rc < 0) {
 		io->ring_dead = 1;
-		memset(&io->ring, 0, sizeof io->ring);
 		return rc == -ENOMEM ? XTC_E_NOMEM : XTC_E_INTERNAL;
 	}
 	/* A pre-6.1 kernel: stop asking (but not for a test's refusal). */
@@ -881,8 +954,7 @@ __ring_rebind(xtc_io_t *io, int want_defer)
 	    !__tier_injected(XTC_URING_DEFER))
 		atomic_store_explicit(&__xtc_uring_no_defer, 1,
 		    memory_order_relaxed);
-	__ring_cap_iowq(&nr);
-	io->ring = nr;
+	__ring_cap_iowq(&io->ring);
 	io->ring_flags = got;
 	io->ring_single = (got & IORING_SETUP_SINGLE_ISSUER) != 0;
 	io->n_rebinds++;
@@ -1005,7 +1077,7 @@ __xtc_io_backend_init(xtc_io_t *io)
 	atomic_store_explicit(&io->owner_set, 0, memory_order_relaxed);
 	io->tail_loop_id = -1;   /* label only; the owning loop publishes it */
 	if (pthread_mutex_init(&io->del_lock, NULL) != 0) {
-		io_uring_queue_exit(&io->ring);
+		__ring_unmap(&io->ring);
 		return XTC_E_INTERNAL;
 	}
 	return XTC_OK;
@@ -1066,7 +1138,7 @@ __xtc_io_backend_fini(xtc_io_t *io)
 	io->n_carry = io->cap_carry = 0;
 	(void)pthread_mutex_destroy(&io->del_lock);
 	if (!io->ring_dead)
-		io_uring_queue_exit(&io->ring);
+		__ring_unmap(&io->ring);
 }
 
 /*
@@ -2190,9 +2262,10 @@ __xtc_io_uring_preempt_arm(xtc_io_t *io, int64_t interval_ns)
 		memset(&p, 0, sizeof p);
 		p.flags = IORING_SETUP_ATTACH_WQ;
 		p.wq_fd = (__u32)io->ring.ring_fd;
-		rc = io_uring_queue_init_params(8, &io->preempt_ring, &p);
+		rc = __ring_map(&io->preempt_ring, 8, &p);
 		if (rc < 0) {
-			rc = io_uring_queue_init(8, &io->preempt_ring, 0);
+			memset(&p, 0, sizeof p);
+			rc = __ring_map(&io->preempt_ring, 8, &p);
 			if (rc >= 0) {
 				unsigned vals[2];
 				vals[0] = atomic_load_explicit(
@@ -2212,7 +2285,7 @@ __xtc_io_uring_preempt_arm(xtc_io_t *io, int64_t interval_ns)
 	io->preempt_ts.tv_sec  = interval_ns / 1000000000LL;
 	io->preempt_ts.tv_nsec = interval_ns % 1000000000LL;
 	if ((rc = __preempt_arm_timeout(io)) != XTC_OK) {
-		io_uring_queue_exit(&io->preempt_ring);
+		__ring_unmap(&io->preempt_ring);
 		return rc;
 	}
 	io->preempt_armed = 1;
@@ -2263,7 +2336,7 @@ __xtc_io_uring_preempt_disarm(xtc_io_t *io)
 	if (io == NULL || !io->preempt_armed)
 		return;
 	io->preempt_armed = 0;
-	io_uring_queue_exit(&io->preempt_ring);
+	__ring_unmap(&io->preempt_ring);
 }
 
 #endif /* XTC_IO_BACKEND_URING */
