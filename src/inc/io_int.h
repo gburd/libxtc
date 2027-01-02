@@ -524,4 +524,11 @@ int __xtc_io_aio_submit_chain(xtc_io_t *io, xtc_aio_t *as, int n,
 #define __XTC_AIO_SENDZC 80
 int __xtc_io_send_zc(xtc_io_t *io, xtc_aio_t *a);
 
+#if !defined(_WIN32)
+/* io_common.c's lock of the list of ios; io_uring.c holds it while it
+ * maps or unmaps a ring (see __xtc_io_forked). */
+extern pthread_mutex_t __xtc_ios_lock;
+#endif
+int __xtc_io_rings_take(xtc_io_t *io); /* io_uring.c only */
+
 #endif /* XTC_IO_INT_H */

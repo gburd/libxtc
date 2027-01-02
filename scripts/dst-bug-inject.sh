@@ -158,6 +158,7 @@ write_cases() {
 		"240;test_sim_sup_child;0;1;a drain did not reach a nested supervisor's child" \
 		"94;test_sim_sup_backoff;0;1;a restart came before its backoff" \
 		"95;test_sim_sup_backoff;0;1;the backoff did not reset after a healthy run" \
+		"308;test_sim_sup_backoff;0;1;a child whose restart failed was lost" \
 		"67;test_sim_partition;0;0;a DOWN or link EXIT was lost under a partition" \
 		"68;test_sim_external;0;0;a delivery fn's wait did not return at once" \
 		"69;test_sim_batch;0;1;a dead owner's group was not closed" \
@@ -182,6 +183,11 @@ write_cases() {
 		"76;test_sim_recv_mark;0;1;a marked receive skipped a reply" \
 		"77;test_sim_forged_down;0;1;a forged DOWN restarted a live child" \
 		"78;test_sim_forged_down;0;1;a forged DOWN dropped a live name" \
+		"304;test_sim_forged_down;0;1;a forged message answered an xtc_svr_call" \
+		"305;test_sim_forged_down;0;1;a forged call reached handle_call" \
+		"306;test_sim_forged_down;0;1;a forged message passed for the machine's" \
+		"307;test_sim_forged_down;0;1;a forged add_child request started a child" \
+		"312;test_sim_forged_down;0;1;a relayed message drained" \
 		"106;test_sim_aiofs;0;1;FAIL RENAMED: a rename reported done but its target is missing" \
 		"107;test_sim_aiofs;0;1;FAIL NOLEAK: killed opens leaked fds" \
 		"212;test_sim_stats;0;0;the scrape reads dst_busy_seconds_total 12000000280, want dst_busy_seconds_total 12\\.00000028" \
@@ -530,6 +536,18 @@ write_cases() {
 #               -> an xtc_send of a DOWN's bytes never restarts a live child
 # 78 REG_FORGED_DOWN reg.c reaper acts on a user message shaped like a DOWN
 #               -> an xtc_send of a DOWN's bytes never drops a live name
+# 304 SVR_FORGED_REPLY svr.c an in-proc call takes a user message that ends
+#               in its tag for the reply -> only the server answers a call
+# 305 SVR_FORGED_CALL svr.c a server takes a user message as long as a call's
+#               header for a call -> handle_call runs for callers only
+# 306 FSM_FORGED fsm.c the machine takes a user message for a call, and its
+#               caller one for the reply -> neither is ever forged
+# 307 SUP_FORGED_ADD sup.c a supervisor takes a user message the size of an
+#               add_child request for one -> it runs no function named there
+# 312 DRAIN_RELAYED app.c a child process's relayed message drains what it
+#               reaches -> only a request of this process's own drains
+# 308 SUP_RESPAWN_LOST sup.c forgets a child whose respawn failed -> a
+#               failed restart is tried again, or the supervisor gives up
 # 79 IDREUSE    xstore.c allocates ids from the live catalog rows only
 #               -> a table or index created after a DROP (and the GC or log
 #               dump that removes its tombstone) takes a fresh id and is empty

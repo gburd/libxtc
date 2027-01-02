@@ -198,6 +198,24 @@ chan_get(struct wake_chan **out)
 	return XTC_OK;
 }
 
+#if !defined(_WIN32)
+/*
+ * In a forked child that closes its parent's descriptors: the channel
+ * goes with them, and the child reuses its number, which a later wait
+ * would poll and read.  The next wait makes another.
+ *
+ * PUBLIC: void __xtc_thrd_wait_forked __P((void));
+ */
+void
+__xtc_thrd_wait_forked(void)
+{
+	if (g_chan != NULL) {
+		g_chan->rd = g_chan->wr = -1; /* for chan_close */
+		g_chan = NULL;
+	}
+}
+#endif
+
 /* Make the channel readable (any thread). */
 static void
 chan_kick(struct wake_chan *c)

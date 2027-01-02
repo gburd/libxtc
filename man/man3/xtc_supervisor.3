@@ -196,6 +196,28 @@ exhausts the supervisor; it gives up and exits.  Default
 .Pq Dv XTC_SUP_OPTS_INIT :
 3 restarts in 5 seconds.
 .Pp
+.Sy A restart that fails
+(no memory for the new process) is another death of that child under
+.Dv XTC_SUP_ONE_FOR_ONE
+and
+.Dv XTC_SUP_SIMPLE_OFO :
+it spends one of the
+.Va max_restarts
+and is tried again, after the child's next
+.Sx Restart backoff
+delay, or after 100 ms for a child without one.
+So the child comes back, or the supervisor gives up.
+Only the try that succeeds counts in
+.Fn xtc_sup_n_restarts ,
+and
+.Va on_child_down
+is not called for the others, since no process ended.
+A group restart
+.Pq one_for_all, rest_for_one
+that cannot respawn a member stops the supervisor instead.
+Through 2.9.1 the child was gone for good, and the failed restart was
+counted.
+.Pp
 .Sy Bounded dynamic pool:
 for the
 .Dv XTC_SUP_SIMPLE_OFO

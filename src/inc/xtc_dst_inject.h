@@ -1106,6 +1106,47 @@
 #define XTC_DST_BUG_VICTIM_PASTCYCLE 303
 
 /*
+ * 304 SVR_FORGED_REPLY: an in-proc xtc_svr_call takes any application
+ * message long enough to end in a tag for a reply, whatever its
+ * envelope says, so a sender that guesses the tag answers for the
+ * server.  test_sim_forged_down's "a forged message answered an
+ * xtc_svr_call" check fires.
+ */
+#define XTC_DST_BUG_SVR_FORGED_REPLY 304
+
+/*
+ * 305 SVR_FORGED_CALL: a server takes an application message as long as a
+ * call's header for a call, so a sender that is no xtc_svr_call reaches
+ * handle_call and names the proc the reply goes to.
+ * test_sim_forged_down's "a forged call reached handle_call" check
+ * fires.
+ */
+#define XTC_DST_BUG_SVR_FORGED_CALL 305
+
+/*
+ * 306 FSM_FORGED: fsm.c takes an application message for an xtc_fsm_call
+ * request (the machine) or its reply (the caller) by its size alone.
+ * test_sim_forged_down's "a forged message passed for the machine's"
+ * check fires.
+ */
+#define XTC_DST_BUG_FSM_FORGED 306
+
+/*
+ * 307 SUP_FORGED_ADD: a supervisor takes an application message of the
+ * right size for an xtc_sup_add_child request, and so runs the function
+ * pointer in it.  test_sim_forged_down's "a forged add_child request
+ * started a child" check fires.
+ */
+#define XTC_DST_BUG_SUP_FORGED_ADD 307
+
+/*
+ * 308 SUP_RESPAWN_LOST: a supervisor forgets a child whose respawn
+ * failed.  test_sim_sup_backoff's "a child whose restart failed was
+ * lost" check fires.
+ */
+#define XTC_DST_BUG_SUP_RESPAWN_LOST 308
+
+/*
  * 309 UPGRADE_DROPS_SECOND: an upgrade that waited keeps the lock it was
  * granted and drops its locker's second newest lock on the object for the
  * old one.  When another proc of the locker took a lock there after the
@@ -1114,5 +1155,14 @@
  * upgrade returned XTC_OK without the lock").
  */
 #define XTC_DST_BUG_UPGRADE_DROPS_SECOND 309
+
+/*
+ * 312 DRAIN_RELAYED: a message an xtc_xproc relay forwarded from a child
+ * process is a drain request when it has that request's bytes, so the
+ * child ends a server, a nested supervisor, or a registry reaper in its
+ * parent.  test_sim_forged_down's "a relayed message drained" check
+ * fires.
+ */
+#define XTC_DST_BUG_DRAIN_RELAYED 312
 
 #endif /* XTC_DST_INJECT_H */

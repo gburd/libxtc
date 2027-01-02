@@ -77,6 +77,17 @@ bytes the parent passed.  The parent gets an
 .Vt xtc_xproc_t
 handle in
 .Fa *out .
+The child also has a copy of the parent's whole memory, as
+.Xr fork 2
+gives it, secrets included: run code that must not read them with
+.Fn xtc_xproc_spawn_entry ,
+whose child is a fresh image.
+It has every descriptor of the parent as well, other children's channels
+included, unless the environment variable
+.Ev XTC_OSPROC_CLOSE_FDS
+is
+.Ql 1
+.Pq 2.9.2 , Xr xtc_osproc_spawn 3 .
 It must be called from a fiber on
 .Fa loop
 (the monitor relay lives there).  On a platform without
@@ -450,6 +461,28 @@ the pid they will arrive FROM.  Each message arrives as an ordinary
 .Fn xtc_recv
 message, so the receiver needs nothing new to read them.
 .Pp
+The bytes are the child's choice, so a receiver decides nothing by them
+that the child may not decide.
+The library's own receivers take no child message for a call, a reply, a
+DOWN, or
+.Pq 2.9.2
+a drain request.
+Through 2.9.1 a child that sent
+.Dv XTC_APP_SHUTDOWN_MSG
+ended the receiver when that was a server of
+.Fn xtc_svr_child_main
+without
+.Va handle_info ,
+a nested supervisor, a registry's reaper, or the body of another
+supervised child process.
+.Xr xtc_app_is_shutdown_msg 3
+sees bytes alone, so a receiver of the program's own that both drains and
+hears from a child compares the sender
+.Pq Vt xtc_msg_info_t Ns 's Va from
+with
+.Fa *out_from
+first.
+.Pp
 That pid is the same one the child's DOWN comes from, which is what makes
 the two ordered: internally one shadow process reports both, so the
 messages and the DOWN sit in one mailbox from one sender, every delivered
@@ -759,6 +792,10 @@ to end, so a drain covers the process;
 bounded
 .Dv SIGTERM / Dv SIGKILL
 is the backstop for a child that ignores it.
+A request that another child process sent to the body is dropped,
+whatever
+.Va forward
+says.
 .Pp
 .Va forward
 (2.5), when nonzero, passes every OTHER message the body receives on to
@@ -771,6 +808,25 @@ or
 .Xr xtc_app 3 Ns 's
 registry), and the body used to free everything but the drain.  The body
 is the only sender on that channel, so arrival order is send order.
+.Pp
+What crosses is a message's bytes, not what it was sent as.
+An
+.Xr xtc_svr_cast 3
+or
+.Xr xtc_fsm_send 3
+to the body reaches the child's root as a plain message: a server there
+gets it in
+.Va handle_info ,
+where through 2.9.1
+.Va handle_cast
+got it, and a machine drops it.
+An
+.Xr xtc_svr_call 3
+or
+.Xr xtc_fsm_call 3
+to the body times out, as it always did, since a reply has no way back.
+Send the child a plain message and have it answer with
+.Fn xtc_xproc_parent_send .
 .Pp
 A DESCRIPTOR GOES WITH ITS MESSAGE.  A forwarded message carrying one
 .Pq Va xtc_msg_info_t.fd

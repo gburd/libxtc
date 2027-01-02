@@ -106,9 +106,24 @@ or
 .It Va handle_cast
 Asynchronous (no-reply) message.
 .It Va handle_info
-Raw mailbox message
-.Pq sent via Xr xtc_send 3 ,
-not call/cast .
+Any other message: one sent with
+.Xr xtc_send 3 ,
+whatever its bytes, a DOWN or link EXIT, or a child process's frame
+.Pq Fn xtc_xproc_recv_from .
+The message's envelope, which only
+.Fn xtc_svr_call ,
+.Fn xtc_svr_cast ,
+and
+.Fn xtc_svr_cast_dtor
+mark, decides what is a call or a cast.
+An empty message is dropped.
+Through 2.9.1 the message's first byte decided, so an
+.Fn xtc_send
+that began with
+.Sq C
+or
+.Sq X
+was lost or misread, and a child process could forge a call.
 .It Va terminate
 Called on graceful shutdown; cleanup hook.
 .El
@@ -252,14 +267,15 @@ discarded, and that
 .Fn xtc_svr_reply
 returns
 .Dv XTC_E_NOTFOUND .
-To an in-process caller the late reply is delivered to its mailbox as
-an internally framed reply envelope (a fixed marker plus the call's
-64-bit tag; application messages are never mistaken for a reply), and
-the caller's next
+To an in-process caller the late reply is delivered to its mailbox (the
+reply's bytes and the call's 64-bit tag), and the caller's next
 .Fn xtc_svr_call
 discards it, so late replies do not accumulate.  A proc that makes no
-further call can still see such an envelope with a plain
+further call can still see such a message with a plain
 .Fn xtc_recv .
+Only the server's reply answers a call: an application's message, or a
+child process's, is never taken for one, whatever its bytes
+.Pq through 2.9.1 a child process could forge a reply .
 .Pp
 .Fn xtc_svr_call_abortable
 is the same call with cooperative cancellation: while it waits for the
