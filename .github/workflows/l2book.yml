@@ -76,6 +76,7 @@ jobs:
       - name: Repeat l2book's self-test
         if: ${{ !cancelled() }}
         run: |
+          mkdir -p build_ci/l2r
           make -C examples/16_l2book O="$PWD/build_ci/l2r" XTC_BUILD="$PWD/build_ci" \
             XTC_INC="$PWD/src/inc" check
           bad=0
@@ -162,6 +163,7 @@ jobs:
       - name: Repeat l2book's self-test
         run: |
           uname -r; nproc; cat /proc/sys/net/ipv4/tcp_rmem /proc/sys/net/ipv4/tcp_wmem
+          mkdir -p build_l2/l2r
           make -C examples/16_l2book O="$PWD/build_l2/l2r" XTC_BUILD="$PWD/build_l2" \
             XTC_INC="$PWD/src/inc" check
           bad=0
