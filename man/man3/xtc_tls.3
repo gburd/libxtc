@@ -122,12 +122,17 @@ xtc_tls_create(ctx, fd, &tls);
 for (;;) {
     int rc = xtc_tls_handshake(tls);
     if (rc == XTC_OK) break;
-    if (rc != XTC_E_AGAIN) abort();
+    if (rc != XTC_E_AGAIN) return rc;   /* this connection failed */
     uint32_t want = xtc_tls_wants_read(tls)
                   ? XTC_IO_READABLE : XTC_IO_WRITABLE;
     xtc_proc_wait_fd(fd, want, -1, &revents);
 }
 .Ed
+.Pp
+Any other result is about this connection alone, and a peer can cause it
+by not speaking TLS: destroy the
+.Vt xtc_tls_t ,
+close the socket, and go on serving the others.
 .Pp
 .Fn xtc_tls_read
 and

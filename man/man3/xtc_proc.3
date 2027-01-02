@@ -1204,6 +1204,23 @@ Through 2.4 nothing was stored and such a wake was dropped, which is
 why a consumer that could not know whether its target had parked had to
 send a payload-free message instead.
 .Pp
+Any other libxtc call that may park can also use up a stored wake, and
+does not report it; only an
+.Fn xtc_proc_wait_fd
+that returns
+.Dv XTC_OK
+reports the one it used.
+For example
+.Fn xtc_net_recv_frame
+waits for its socket inside, takes the wake, finds no data, and goes on
+waiting; it then returns
+.Dv XTC_OK
+and says nothing of the wake.
+A receive that parks does the same, and so does any call that receives
+or waits for an fd inside.
+So check the condition after the last such call, directly before the
+wait.
+.Pp
 Relying on
 fd readiness alone to wake a loop is correct for a condition libxtc
 itself produces, but when the readiness is produced by a fully foreign

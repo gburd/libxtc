@@ -8,7 +8,7 @@ permalink: /reference/known-issues/
 ---
 ## FIXED (2.9.2): a client could end a server copied from the documentation
 
-Two programs in the documentation were wrong in a way that a remote peer
+Three texts in the documentation were wrong in a way that a remote peer
 decides.  Anyone who started a server from them should compare.
 
 The echo server of `docs/getting-started.md` did not ignore `SIGPIPE`, so
@@ -23,7 +23,8 @@ and writes the rest when the socket has room.
 `docs/tls.md` showed a handshake loop that called `abort()` on any result
 but `XTC_OK` and `XTC_E_AGAIN`, which a peer that does not speak TLS
 produces.  The page now shows the tested `14_tls_echo.c`, which closes
-that one connection.  2.1 has both texts.
+that one connection.  The example loop in xtc_tls(3) did the same and is
+corrected as well.  2.1.15 has all three texts, and 2.1.16 corrects them.
 
 ## FIXED (2.9.2): two lock files and two headers did not carry PostgreSQL's notice
 
@@ -523,7 +524,8 @@ moment out instead.
 Three smaller losses went with it.  A close staged in the turn that
 stops the system never ran, and the descriptor stayed open; the stop now
 closes it.  The buffer of a recv that completed after the shard had
-looked for completions for the last time was not freed; it now is.  A
+looked for completions for the last time was not freed; it now is,
+unless more than 4096 receives are due on the shard at that moment.  A
 completion that found the ring of 4096 full was dropped, and its Isolate
 waited for good; it now waits for room.
 
@@ -538,6 +540,27 @@ test then sends the next client nothing.
 
 `test_tnt_close` covers each of these but the last, and fails before on
 io_uring and epoll alike.  kqueue was not run.
+
+## OPEN: an `xtc_tnt` operation that gets no memory never completes
+
+`xtc_tnt_submit_recv`, `xtc_tnt_io_send`, `xtc_tnt_io_send_owned`, and
+`xtc_tnt_submit_close` note the operation, and the shard makes a process
+for it once the handler has returned.  If there is no memory for that
+process the operation is dropped: the call had returned `XTC_TNT_IO_OK`,
+no completion comes, and the Isolate waits for good.  A close lost that
+way leaves its descriptor open.  Measured with one failed allocation, a
+recv whose byte was there and a close, on io_uring and epoll: no
+completion in 2 s, and the descriptor still open.  2.9.1 does the same.
+`xtc_tnt_register_timer`, which returns nothing, drops its timer in the
+same case.
+
+A program that has to go on after memory ran out can arm a timer before
+it stages an operation, and stage a close of the descriptor if the timer
+comes first.  Measured: that close completes after a lost recv and after
+a lost close, and it ends a recv that is only slow with `-ECANCELED`.
+Development releases from 2027.01.02 on return `XTC_TNT_IO_TOO_MANY`
+from the call that stages the operation.  That is a new result for a
+call that had returned `XTC_TNT_IO_OK`, so this line keeps what it does.
 
 ## FIXED (2.9.2): one message to an `xtc_tnt` shard's process stopped the shard
 
@@ -729,10 +752,11 @@ that and never read it from the payload, the registry's reaper
 included.  (The drain request, `XTC_APP_SHUTDOWN_MSG`, is public and
 any process of the program may send it, so it is still told by its
 bytes, but not in a child process's message: see "a child process could
-end a server or a supervisor in its parent".)  A frame that a relay forwards from another process never carries one of
-these marks.  The markers and kind bytes are gone from the frames: a
-program that built these frames by hand to talk to a server (never
-documented) now reaches `handle_info`.  A server with no `handle_cast`
+end a server or a supervisor in its parent".)  A frame that a relay
+forwards from another process never carries one of these marks.  The
+markers and kind bytes are gone from the frames: a program that built
+these frames by hand to talk to a server (never documented) now reaches
+`handle_info`.  A server with no `handle_cast`
 gets an `xtc_svr_cast` in `handle_info`, now as the caller's bytes
 alone; through 2.9.1 the library's 16-byte frame came with them.
 
@@ -770,7 +794,7 @@ their first proc before it forks, and that destroys none meanwhile, does
 not meet it.
 
 Measured with 4 threads that do nothing but start and destroy loops: 4
-of 1,670 callback children hung on io_uring and 1 of 2,000 on epoll. On
+of 1,670 callback children hung on io_uring and 1 of 2,000 on epoll.  On
 main it was 4 of 1,786 and 1 of 2,000; on lts/2.1 none of 4,000, and 3
 of 24,000 children of a plain `fork(2)`.  Each of the 8 stacks taken, on
 main and lts/2.1, was in that lookup (`__lt_find`).  By reading, the
@@ -966,10 +990,12 @@ and not a change made on purpose.
 
 What changes for a caller: tickets issued before the upgrade do not
 resume after it, and a session saved with `xtc_tls_session_get` before
-it is `XTC_E_INVAL` from `xtc_tls_session_set`.  Saved sessions are 68
-bytes longer.  Servers that share ticket keys but not every setting in
-the list above, for instance because each has its own certificate, run
-full handshakes for each other's clients.  A process that replaces its
+it is `XTC_E_INVAL` from `xtc_tls_session_set`.  Saved sessions are
+about 100 bytes longer (99 to 101 measured on OpenSSL, 68 or 99 on
+wolfSSL), so a buffer of a fixed size can be too small for one.  Servers
+that share ticket keys but not every setting in the list above, for
+instance because each has its own certificate, run full handshakes for
+each other's clients.  A process that replaces its
 certificate, CA, or CRL file, or changes a file in `crl_dir`, and
 builds a new context stops resuming the old one's sessions.  That is how
 a revocation reaches a client that has a saved session: the context that
