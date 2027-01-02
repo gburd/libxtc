@@ -104,7 +104,8 @@ That remains the better way to give up the loop where many short
 requests run beside a few that compute: in the rows with 195 and 48
 short requests above it gives 2,950 and 2,040 of them per second, before
 and after, and a message waits 0.02 and 0.00 ms.  `xtc_yield` is the
-better way beside file I/O.
+better way beside file operations that are submitted one at a time:
+twice as many on io_uring beside 10 ms runs.
 
 `test_aio` `/busy_runs` counts the runs that ten writes and ten sleeps
 take beside 10 ms runs, with and without a yield budget.  Before the fix
