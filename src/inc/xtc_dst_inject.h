@@ -1062,4 +1062,12 @@
  */
 #define XTC_DST_BUG_POLL_AFTER_REQUEUE 311
 
+/*
+ * 313 POLL_UNYIELDED: loop.c polls after every long run and not only after
+ * one that yielded, so on a loop that is merely busy with requests of 1 ms
+ * the queue grows to every ready connection in front of each timer and
+ * message (test_sim_fd_ready: "a busy loop held").
+ */
+#define XTC_DST_BUG_POLL_UNYIELDED 313
+
 #endif /* XTC_DST_INJECT_H */
