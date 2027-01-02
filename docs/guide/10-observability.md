@@ -81,10 +81,14 @@ xtc_tail_spill_dial9("/var/lib/xtc-traces");
 
 `xtc_tail_spill_dial9` names each segment uniquely (pid + monotonic
 nanoseconds), so successive spills never collide and sort by time. There is
-**no background thread**: you decide when to spill -- at shutdown, on a signal,
-on a health-check trigger, or from your own timer. A crash-surviving trace is a
-spill from a fault handler; the call only writes and does not allocate beyond
-the single ring snapshot.
+**no background thread**: you decide when to spill -- at shutdown, on a
+health-check trigger, or from your own timer.
+
+{: .warning }
+> Do not spill from a signal handler, a fault handler included. The spill
+> allocates and takes locks, so a fault that arrives inside `malloc`, as a
+> corrupted heap's does, leaves the process stuck in its handler. For a trace
+> that survives a crash, spill on a timer and keep the last few segments.
 
 Rotation and the on-disk byte budget are the deployment's job -- a directory
 plus a `find -mtime +1 -delete` or a logrotate rule -- exactly as a dial9 disk

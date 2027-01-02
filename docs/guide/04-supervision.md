@@ -114,6 +114,30 @@ region around a two-step update so a kill cannot split it, and
 [`xtc_trace_causal_enable`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_trace.3)
 so a fault dump shows how the worker got to where it crashed.
 
+### A fault ends the program unless you install the guard
+
+A worker that calls `xtc_exit_self`, returns, or is killed dies alone.
+One that dereferences a bad pointer raises a signal, and a signal's
+default action ends the whole process, supervisor included. libxtc
+installs no signal handler by itself, so ask for it:
+[`xtc_fault_guard_install`](https://codeberg.org/gregburd/libxtc/src/branch/main/man/man3/xtc_proc.3)
+turns `SIGSEGV`, `SIGBUS`, `SIGFPE`, and `SIGILL` on a process's fiber
+into that process's death, which its supervisor sees as any other.
+
+{% include snippet.html file="34_fault_restart.c" region="full" %}
+
+{% include output.html file="34_fault_restart.out" %}
+
+Call it on every thread that runs a loop, since it also gives the thread
+the signal stack the handler runs on. The first line of each child is a
+good place: the children are what runs there, and a repeated call costs
+little. A child with `migratable` set can move to a loop whose thread
+never made the call, so with several loops and such children make it from
+one pinned process on each loop. A contained fault releases what the process registered, not a
+plain mutex it held or memory it was changing; *A contained fault* in
+[Debugging]({{ '/guide/debugging/' | relative_url }}) and `xtc_proc(3)`
+say what that asks of you.
+
 ### Servers and supervisors as children
 
 A child spec names a process body, so any of these can be a child: a

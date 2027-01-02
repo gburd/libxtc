@@ -123,8 +123,15 @@ fd on success; on failure it inspects
 .Va errno .
 .Er EPERM
 specifically means seccomp (or an LSM) is blocking the syscall, and
-is reported: xtc falls back to epoll, which costs throughput/latency
-under load.
+is reported: an io_uring build cannot create a loop there
+.Po
+.Fn xtc_loop_create
+returns
+.Dv XTC_E_INTERNAL
+.Pc ,
+and one configured
+.Li --with-io-backend=epoll
+can.
 Any other failure
 .Pf ( Er ENOSYS
 on a pre-5.1 kernel,

@@ -28,7 +28,12 @@ int
 main(void)
 {
     xtc_loop_t *loop;
-    xtc_loop_create(&loop);
+    int rc = xtc_loop_create(&loop);
+
+    if (rc != XTC_OK) {
+        fprintf(stderr, "xtc_loop_create: %s\n", xtc_strerror(rc));
+        return 1;
+    }
     xtc_task_spawn(loop, greeter, NULL, NULL);
     xtc_loop_run(loop);
     xtc_loop_destroy(loop);

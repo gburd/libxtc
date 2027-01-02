@@ -2,15 +2,16 @@
  * Copyright (c) 2026, The XTC Project
  * Use of this source code is governed by the ISC License.
  *
- * docs/_includes/snippets/tls/14_tls_echo.c -- a TLS server and a TLS client
+ * docs/_includes/snippets/14_tls_echo.c -- a TLS server and a TLS client
  * that VERIFIES it, over loopback, as two processes on one loop.
  *
  * libxtc's TLS layer is a non-blocking state machine over a socket you
- * own: xtc_tls_handshake / _read / _write return XTC_E_AGAIN when the
- * socket is not ready, and xtc_tls_wants_read / _wants_write say which
- * way to wait.  Inside a process that wait is xtc_proc_wait_fd, so the
- * TLS code reads top to bottom like blocking code while the loop runs
- * everything else.  tls_wait() below is the whole adapter.
+ * own: xtc_tls_read and _write return XTC_E_AGAIN when the socket is not
+ * ready, and xtc_tls_wants_read / _wants_write say which way to wait.
+ * Inside a process that wait is xtc_proc_wait_fd, so the TLS code reads
+ * top to bottom like blocking code while the loop runs everything else.
+ * tls_wait() below is the whole adapter.  For the handshake,
+ * xtc_tls_handshake_deadline waits by itself.
  *
  * Certificates: never commit one (not even a test key).  This program
  * makes a throwaway self-signed certificate for "localhost" with the
@@ -21,9 +22,8 @@
  *
  * Exits 0 when the client verified the server and got its line echoed.
  *
- * Gate: this file lives in snippets/tls/ because it must link the TLS
- * library the build chose; `make check` builds and runs it from the
- * check-examples target with the build's LIBS.
+ * docs/tls.md shows it; test/docs/test_doc_snippets.sh builds and runs it
+ * with the TLS library the build chose.
  */
 
 /* !region full */
@@ -57,14 +57,12 @@ tls_wait(xtc_tls_t *tls, int fd, int rc)
 	    XTC_IO_WRITABLE : XTC_IO_READABLE, 2000 * MS, &rev);
 }
 
+/* The whole handshake, 2 s at most.  Any failure, a peer that does not
+ * speak TLS included, concerns this connection only: close it. */
 static int
-tls_handshake(xtc_tls_t *tls, int fd)
+tls_handshake(xtc_tls_t *tls)
 {
-	int rc;
-	while ((rc = xtc_tls_handshake(tls)) == XTC_E_AGAIN)
-		if ((rc = tls_wait(tls, fd, rc)) != XTC_OK)
-			return rc;
-	return rc;
+	return xtc_tls_handshake_deadline(tls, xtc_clock_mono() + 2000 * MS);
 }
 
 static int
@@ -129,7 +127,7 @@ server(void *arg)
 	}
 	if (xtc_net_setnonblock(fd) == XTC_OK &&
 	    xtc_tls_create(sh->srv_ctx, fd, &tls) == XTC_OK &&
-	    tls_handshake(tls, fd) == XTC_OK &&
+	    tls_handshake(tls) == XTC_OK &&
 	    tls_read_line(tls, fd, line, sizeof line) == XTC_OK)
 		(void)tls_write_all(tls, fd, line, strlen(line));
 	if (tls != NULL) {
@@ -158,7 +156,7 @@ client(void *arg)
 		goto out;
 	if ((rc = xtc_tls_create(sh->cli_ctx, fd, &tls)) != XTC_OK ||
 	    (rc = xtc_tls_set_hostname(tls, "localhost")) != XTC_OK ||
-	    (rc = tls_handshake(tls, fd)) != XTC_OK) {
+	    (rc = tls_handshake(tls)) != XTC_OK) {
 		fprintf(stderr, "client handshake: %s\n", xtc_strerror(rc));
 		goto out;
 	}

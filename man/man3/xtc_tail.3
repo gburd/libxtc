@@ -217,8 +217,12 @@ in an existing directory, which a sidecar or
 .Xr scp 1
 ships to wherever the dial9 viewer reads.
 There is deliberately no background thread: the caller spills when it makes
-sense -- at shutdown, on a signal, on a health-check trigger, or from its
-own timer -- and a crash-surviving trace is a spill from a fault handler.
+sense: at shutdown, on a health-check trigger, or from its own timer.
+It is not async-signal-safe (it allocates and takes locks), so do not
+spill from a signal handler: a fault that arrives inside
+.Xr malloc 3
+leaves the process stuck there.
+For a trace that survives a crash, spill on a timer.
 Rotation and the on-disk byte budget are the deployment's job (a directory
 plus a cleanup rule), matching how a dial9 disk buffer is ultimately bounded.
 .Pp

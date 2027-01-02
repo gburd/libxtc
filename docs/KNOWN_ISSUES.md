@@ -6,6 +6,69 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
+## FIXED (main, 2.9.2): a client could end a server copied from the documentation
+
+Two programs in the documentation were wrong in a way that a remote peer
+decides.  Anyone who started a server from them should compare.
+
+The echo server of `docs/getting-started.md` did not ignore `SIGPIPE`, so
+clients that sent 8 KB and closed without reading ended it (4 of 5 runs of
+8,000 clients on an io_uring build, 2 of 20 on epoll).  At the
+descriptor limit `xtc_net_accept` returns `XTC_E_RESOURCE`, and the
+listener took that for the end: the program exited with status 0.  A
+short write closed the connection, so a client that read slowly lost its
+data.  It now ignores the signal, waits 10 ms and goes on at the limit,
+and writes the rest when the socket has room.
+
+`docs/tls.md` showed a handshake loop that called `abort()` on any result
+but `XTC_OK` and `XTC_E_AGAIN`, which a peer that does not speak TLS
+produces.  The page now shows the tested `14_tls_echo.c`, which closes
+that one connection.  lts/2.1 has both texts.
+
+## FIXED (main, 2.9.2): two lock files and two headers did not carry PostgreSQL's notice
+
+`src/ptc/lock_lw.c` and `src/ptc/lock_lr.c` said in their headers that
+they were ported from PostgreSQL code, and `AUTHORS` said that each such
+file carries the upstream notice.  Neither file did, and neither did
+`xtc_lwlock.h` or `xtc_lrlock.h`, which are installed.  All four now carry
+PostgreSQL's copyright lines and license text, and a sentence that says
+what was taken: the state word's layout, two of its three flag names, and
+the sequence of an acquire for the lwlock, and the algorithm for the
+left-right lock.
+
+`debian/copyright` lists the four files, and also what it left out: munit
+(MIT, in the tests), `install-sh`, `config.guess`, `config.sub`, and
+`configure`.  lts/2.1 lacks the notices too.
+
+## FIXED (main, 2.9.2): on 32-bit Linux, file I/O past 2 GiB went to the wrong offset
+
+`configure` did not ask for large files, so on a 32-bit glibc host whose
+compiler does not ask by itself `off_t` was 32 bits in the library.
+Every offset is an `int64_t` in the API and was cast to `off_t` for the
+system call, which kept its low 32 bits.  A read or write at 4 GiB or
+more went to that offset modulo 4 GiB and returned `XTC_OK` with the
+full count, so a write there damaged other data of the same file.  One
+between 2 and 4 GiB became negative and was refused.  It concerned
+`xtc_aio_*`, `xtc_fs_pread`, `xtc_fs_pwrite`, `xtc_fs_ftruncate`,
+`xtc_net_sendfile`, and `xtc_tls_sendfile`.  `xtc_aio_dir_read` also
+failed with `EOVERFLOW` on a file system whose inode numbers need more
+than 32 bits.  The single-file amalgamation did the same.  A 64-bit
+host, musl, and a meson build (meson asks for large files itself) were
+not affected.  lts/2.1 has it too.
+
+Measured on a 32-bit ARM build run under qemu: with "AAAA" at offset
+4096, a write of "BBBB" at 4 GiB + 4096 returned `XTC_OK`, offset 4096
+then read "BBBB", and the file was 4100 bytes long.
+
+`configure` now runs `AC_SYS_LARGEFILE`, the amalgamation's `xtc.c`
+defines `_FILE_OFFSET_BITS`, and the library does not compile where
+`off_t` is not 8 bytes.  No installed header uses `off_t`, so the ABI
+did not change, and a program built with either size links with the
+library.  `xtc_tls_sendfile` passes an `off_t` to OpenSSL, so a 32-bit
+OpenSSL must have been built with large files too, as Debian's is.  `test_aio` `/far_offset` and `/far_offset_offload` write and
+read on both sides of 4 GiB; on the 32-bit build they fail without the
+change and pass with it.  On a 64-bit host they passed before.
+
 ## FIXED (main, 2.9.2), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a

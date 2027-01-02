@@ -312,8 +312,9 @@ __os_tuning_check_ex(xtc_tuning_fn fn, void *user)
 	if (uring_blocked())
 		tuning_report(&r, "io_uring", "EPERM", "permitted",
 		    "io_uring_setup(2) returned EPERM -- seccomp "
-		    "(or an LSM) is blocking io_uring; xtc falls back to "
-		    "epoll, which costs throughput/latency under load");
+		    "(or an LSM) is blocking io_uring; an io_uring build "
+		    "cannot create a loop here, so use one configured "
+		    "--with-io-backend=epoll");
 	return r.n;
 }
 

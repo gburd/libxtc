@@ -19,8 +19,16 @@
 #define XTC_FS_INT_H
 
 #include <stdint.h>
+#include <sys/types.h>
 
 #include "xtc_fs.h"
+
+#if !defined(_WIN32)
+/* Offsets are int64_t here and cast to off_t for the system call.  Windows
+ * passes them in an OVERLAPPED instead. */
+_Static_assert(sizeof(off_t) == 8,
+    "libxtc needs a 64-bit off_t: build with -D_FILE_OFFSET_BITS=64");
+#endif
 
 /* The op.  Internal codes, never seen by xtc_io_aio_submit, which keeps
  * refusing anything but the public XTC_AIO_* values. */

@@ -48,8 +48,7 @@
 .Nm xtc_lwlock
 is a lightweight lock with shared (reader) and exclusive (writer)
 modes.  One CAS on the fast path; a contended acquire parks a fiber
-or waits on a condition variable on a plain thread.  Ported from PostgreSQL's
-.Pa src/backend/storage/lmgr/lwlock.c .
+or waits on a condition variable on a plain thread.
 .Pp
 The optional lock-order (WITNESS) tracker is off by default.
 .Fn xtc_lwlock_track_enable
@@ -252,4 +251,9 @@ parks the calling fiber (a coroutine or a proc); off a fiber it blocks the OS th
 .Xr xtc_sync 3 ,
 .Xr xtc 7
 .Sh HISTORY
-Ported from PostgreSQL's lrlck branch.  Appeared in xtc 0.1.
+Ported from PostgreSQL's
+.Pa src/backend/storage/lmgr/lwlock.c :
+the layout of the state word, its flags, and the sequence of an acquire.
+PostgreSQL's notice is in
+.In xtc_lwlock.h .
+Appeared in xtc 0.1.

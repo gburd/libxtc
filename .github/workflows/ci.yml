@@ -29,6 +29,18 @@ on:
         default: '25000'
         required: false
 
+# Read-only: these jobs run other people's actions and downloads, and
+# release.yml calls this workflow.  Each action named here or in the other
+# workflows is pinned to a commit (the version is in the comment), and each
+# download a step makes itself to a hash, a commit, or an image digest.
+# Not pinned: what a package manager installs (apt, apk, brew, pkg, npm's
+# dependencies) and what an action fetches or calls by itself.
+# test/dist/test_workflow_pins.sh checks the actions.  To move one:
+# git ls-remote --tags https://github.com/OWNER/NAME (the line that ends
+# ^{} where there is one).
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
@@ -37,7 +49,7 @@ jobs:
       matrix:
         compiler: [gcc, clang]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
 
@@ -82,7 +94,7 @@ jobs:
     # Keep this matrix outside make check to avoid recursive full rebuilds.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -126,7 +138,7 @@ jobs:
           ls -l crash
       - name: Upload cores
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: sched-policy-cores
           path: crash/
@@ -152,7 +164,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -191,7 +203,7 @@ jobs:
     # with --with-coro=ucontext -- tested every commit.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -225,7 +237,7 @@ jobs:
     # library build is the supported musl path.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -350,12 +362,14 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Build + test (musl, aarch64, Alpine)
         run: |
-          docker run --rm -v "$PWD":/src -w /src alpine:latest sh -euc '
+          docker run --rm -v "$PWD":/src -w /src \
+            alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e \
+            sh -euc '
             apk add --no-cache gcc musl-dev make autoconf automake pkgconf \
               gawk linux-headers bash > /dev/null
             uname -m
@@ -387,7 +401,7 @@ jobs:
     # rot again -- this makes "the 36 properties still pass" a merge gate.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -404,6 +418,11 @@ jobs:
           curl -fsSL "$B/hegel.h" -o "$HOME/hegel/include/hegel.h"
           curl -fsSL "$B/libhegel-linux-amd64.so" \
                -o "$HOME/hegel/lib/libhegel.so"
+          # The same hashes as flake.nix.
+          sha256sum -c - <<EOF
+          8896f17a95a7fb9e60d3ff0048544ec845be2aa6ed6541ab791c219c7e7ce7f9  $HOME/hegel/include/hegel.h
+          309cca15a6b358889b7bacadcfbadff4ccd32c4966e7cfca6645c0b016fc8f92  $HOME/hegel/lib/libhegel.so
+          EOF
           chmod 755 "$HOME/hegel/lib/libhegel.so"
       - name: Autoreconf
         working-directory: dist
@@ -475,7 +494,7 @@ jobs:
     # deterministic with a seed).  See test/sim/ for the deterministic scheduler + replay tests.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -508,16 +527,17 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install Nix (for a pinned CBMC 5.x)
-        uses: cachix/install-nix-action@v27
+        uses: cachix/install-nix-action@ba0dd844c9180cbf77aa72a116d6fbc515d0e87b # v27
         with:
           nix_path: nixpkgs=channel:nixos-unstable
       - name: CBMC tier (drift gate + every harness must verify)
+        # nixpkgs at the head of nixos-23.11, whose CBMC is 5.x.
         run: |
-          nix shell github:NixOS/nixpkgs/nixos-23.11#cbmc --command sh -c '
+          nix shell github:NixOS/nixpkgs/205fd4226592cc83fd4c0885a3e4c9c400efabb5#cbmc --command sh -c '
             cbmc --version | head -1
             CBMC_TIMEOUT=1800 sh test/cbmc/run.sh
           '
@@ -538,7 +558,7 @@ jobs:
     continue-on-error: true
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -585,7 +605,7 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: recursive
       - name: Install dependencies
@@ -640,7 +660,7 @@ jobs:
         # seed, so a nightly failure could not be replayed.  if: always()
         # because a FAILED sweep is precisely the run whose log matters.
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: swarm-logs
           path: |
@@ -661,7 +681,7 @@ jobs:
     timeout-minutes: 10
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           submodules: true
@@ -687,7 +707,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -704,7 +724,7 @@ jobs:
         run: CC=clang sh scripts/fuzz.sh all 60
       - name: Keep crash reproducers
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fuzz-artifacts
           path: build_fuzz/fuzz-out/*/artifacts/
@@ -719,7 +739,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -731,6 +751,8 @@ jobs:
           # 2.x (as in the tls-backends job, build 3.6 from source).
           git clone --depth 1 --branch v3.6.2 --recurse-submodules \
             https://github.com/Mbed-TLS/mbedtls /tmp/mbed
+          test "$(git -C /tmp/mbed rev-parse HEAD)" = \
+            107ea89daaefb9867ea9121002fbbdf926780e98
           cmake -S /tmp/mbed -B /tmp/mbed/build -DCMAKE_BUILD_TYPE=Release \
                 -DENABLE_TESTING=Off -DENABLE_PROGRAMS=Off -DMBEDTLS_FATAL_WARNINGS=Off \
                 -DCMAKE_POSITION_INDEPENDENT_CODE=ON >/dev/null
@@ -752,7 +774,7 @@ jobs:
           exit $rc
       - name: Keep crash reproducers
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: fuzz-nightly-artifacts
           path: build_fuzz*/fuzz-out/*/artifacts/
@@ -768,7 +790,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           submodules: true
@@ -800,7 +822,7 @@ jobs:
         # where gcc does not; a clang-only migration bug escaped 1.53.
         compiler: [gcc, clang]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
 
@@ -872,7 +894,7 @@ jobs:
       matrix:
         sanitizer: [address, undefined]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -949,7 +971,7 @@ jobs:
     # regressions, m8 proc, and every migratable-fiber path).
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -985,7 +1007,7 @@ jobs:
     # data-race check.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -1079,7 +1101,7 @@ jobs:
     runs-on: ubuntu-latest
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -1149,7 +1171,7 @@ jobs:
           fi
       - name: Upload TSan logs
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tsan-uring-migration-logs
           path: build_tsan_uring/tsan_*.log
@@ -1205,7 +1227,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
 
@@ -1320,7 +1342,7 @@ jobs:
     # not build them.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Fetch the Lime submodule (best-effort)
@@ -1493,7 +1515,7 @@ jobs:
       matrix:
         backend: [openssl, libressl, mbedtls, gnutls, wolfssl, boringssl]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install base toolchain
@@ -1518,6 +1540,9 @@ jobs:
               V=4.2.1
               curl -fsSLo /tmp/libressl.tar.gz \
                 "https://cdn.openbsd.org/pub/OpenBSD/LibreSSL/libressl-$V.tar.gz"
+              # From the SHA256.sig beside it, checked with signify.
+              echo "6d5c2f58583588ea791f4c8645004071d00dfa554a5bf788a006ca1eb5abd70b  /tmp/libressl.tar.gz" |
+                sha256sum -c -
               mkdir -p /tmp/lrsrc
               tar xzf /tmp/libressl.tar.gz -C /tmp/lrsrc --strip-components=1
               ( cd /tmp/lrsrc && ./configure --prefix=/tmp/lr \
@@ -1532,6 +1557,8 @@ jobs:
               sudo apt-get install -y cmake
               git clone --depth 1 --branch v3.6.2 --recurse-submodules \
                 https://github.com/Mbed-TLS/mbedtls /tmp/mbed
+              test "$(git -C /tmp/mbed rev-parse HEAD)" = \
+                107ea89daaefb9867ea9121002fbbdf926780e98
               cmake -S /tmp/mbed -B /tmp/mbed/build -DCMAKE_BUILD_TYPE=Release \
                     -DENABLE_TESTING=Off -DENABLE_PROGRAMS=Off -DMBEDTLS_FATAL_WARNINGS=Off \
                     -DCMAKE_POSITION_INDEPENDENT_CODE=ON >/dev/null
@@ -1543,7 +1570,13 @@ jobs:
               # emits libssl.a / libcrypto.a directly under the build
               # dir; locate them rather than assume a layout.
               sudo apt-get install -y cmake golang-go
-              git clone --depth 1 https://boringssl.googlesource.com/boringssl /tmp/bssl
+              # BoringSSL has no releases, so this is its HEAD of
+              # 2026-12-30.
+              git init -q /tmp/bssl
+              git -C /tmp/bssl fetch -q --depth 1 \
+                https://boringssl.googlesource.com/boringssl \
+                698c3e8957d90731def1633e5ffe3445385e04d4
+              git -C /tmp/bssl checkout -q FETCH_HEAD
               # The runner's gcc 15.2 trips BoringSSL's own -Werror
               # (stringop-overflow in keccak); its warnings are not ours.
               # BoringSSL adds -Werror with add_compile_options, which
@@ -1614,7 +1647,7 @@ jobs:
         os: [macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Install dependencies
@@ -1722,11 +1755,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Build + test in a FreeBSD VM
-        uses: vmactions/freebsd-vm@v1
+        uses: vmactions/freebsd-vm@6039daf7922cbb2e6f15e364505b13e777a06c45 # v1.6.2
         with:
           usesh: true
           prepare: |
@@ -1767,18 +1800,23 @@ jobs:
     # action).  The full shell/dist tests stay on native Linux.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Register qemu-user binfmt (riscv64)
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
         with:
           platforms: riscv64
+          image: docker.io/tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          # The action's cache saves and loads the image, which drops the
+          # digest it then looks it up by.
+          cache-image: false
       - name: Build + test under riscv64 emulation
         run: |
           docker run --rm --platform linux/riscv64 \
             -e XTC_TEST_EMULATED=1 \
-            -v "$PWD":/src -w /src riscv64/ubuntu:24.04 \
+            -v "$PWD":/src -w /src \
+            riscv64/ubuntu:24.04@sha256:5cc7c1bdf0ce8ddca5c90aafcb6d7a97cdffcd92aa869306867d3c49b5ae2a48 \
             bash -c '
               apt-get update &&
               apt-get install -y gcc make autoconf automake pkg-config gawk &&
@@ -1796,11 +1834,11 @@ jobs:
     # (see dist/build_msvc.bat / test/msvc/smoke.c).
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           submodules: true
       - name: Set up MSVC (cl, ml64, lib on PATH)
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
       - name: Build xtc.lib + smoke, run smoke
         shell: cmd
         run: |
