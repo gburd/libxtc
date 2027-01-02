@@ -1910,6 +1910,9 @@ test_small_thread_stack(const MunitParameter p[], void *d)
     __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
 	return MUNIT_SKIP;   /* the sanitizer has thread-locals of its own */
 #endif
+#if defined(XTC_TLS_BACKEND_WOLFSSL)
+	return MUNIT_SKIP;   /* libwolfssl.so has 49 KiB of thread-locals */
+#endif
 	munit_assert_int(pthread_attr_init(&a), ==, 0);
 	if (pthread_attr_setstacksize(&a, sz) != 0)
 		return MUNIT_SKIP;   /* below this system's PTHREAD_STACK_MIN */
