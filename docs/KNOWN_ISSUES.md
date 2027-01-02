@@ -25,6 +25,8 @@ but `XTC_OK` and `XTC_E_AGAIN`, which a peer that does not speak TLS
 produces.  The page now shows the tested `14_tls_echo.c`, which closes
 that one connection.  lts/2.9 and lts/2.1 have both texts.
 
+Fixed by commits e947a708 and ee927eb4.
+
 ## FIXED (main): two lock files and two headers did not carry PostgreSQL's notice
 
 `src/ptc/lock_lw.c` and `src/ptc/lock_lr.c` said in their headers that
@@ -275,6 +277,8 @@ because its compilers touch every page.
 `test_stack_guard` `/m4/stack_guard/big_array_faults` and `test_dump`
 `/dump/uncontained_after_contained` overflow in one step; both fail on
 the old code, on either POSIX substrate.
+
+Fixed by commit 58f7f2bb.
 
 ## FIXED (main): a fault raised under one of libxtc's own locks was contained, and the lock stayed held
 
@@ -624,6 +628,8 @@ running executor with preemption and while other threads create and
 destroy loops, and fails before.  `/fn_old_loop` and `/fn_old_loop_aio`
 destroy inherited loops in both orders.
 
+Fixed by commits 36c3a5a4 and 281f1ae8.
+
 ## FIXED (main): a child process could end a server or a supervisor in its parent
 
 A security fix.  An `xtc_app` asks a child to finish with a message of
@@ -649,6 +655,8 @@ sender with the pid `xtc_xproc_recv_from` returned.
 `test_xproc` `/child_cannot_drain` tries all four in both directions and
 fails before.  `test_sim_forged_down` sends such messages across three
 loops; planted bug 312 takes one and is caught at the first seed.
+
+Fixed by commit 7dd2e9c5.
 
 ## FIXED (main): a supervised child whose restart failed was gone, and nothing said so
 
@@ -711,6 +719,8 @@ is a fresh image (`opts.argv`, `xtc_xproc_spawn_entry`).
 `test_osproc` `/fn_no_fd_leak` and `/fn_fd_reuse`, and `test_app`
 `/drain_child_sigterm`, fail before.
 
+Fixed by commits c1df135d and 281f1ae8.
+
 ## FIXED (main): after a timeout, `xtc_osproc_call` returned the previous request's reply
 
 A security fix.  `xtc_osproc_call` sends a request to a worker process
@@ -734,6 +744,8 @@ stop working.
 
 `test_isolated` `/call_after_timeout` and `/call_timeout_covers_send`
 fail before.
+
+Fixed by commit c6e37cbe.
 
 ## FIXED (main): an `xtc_tnt` send went on after the close, to the next connection
 
@@ -789,6 +801,8 @@ test then sends the next client nothing.
 
 `test_tnt_close` covers each of these but the last, and fails before on
 io_uring and epoll alike.  kqueue was not run.
+
+Fixed by commits 44636594, 724977a9, and 1e4b6215.
 
 ## FIXED (main): one message to an `xtc_tnt` shard's process stopped the shard
 
@@ -875,6 +889,8 @@ real one, and a child process is sent plain messages.
 three loops; planted bugs 304 to 307 each take one of them again and
 are caught at the first seed.
 
+Fixed by commit a191af6b.
+
 ## OPEN: on wolfSSL, and on mbedTLS at TLS 1.3, resuming renews a ticket's lifetime
 
 `session_tickets` is how long a ticket is good for.  A connection that
@@ -922,6 +938,8 @@ SChannel.  lts/2.9 and lts/2.1 have the defect.
 wolfSSL, `test_tls_server` `/first_io_checks_client` on mbedTLS, and
 `test_tls_client` `/name_fixed_at_start` on all but wolfSSL.
 
+Fixed by commit 204011a0.
+
 ## FIXED (main): an OpenSSL context from NULL opts missed part of the hardening
 
 `xtc_tls_ctx_create(role, NULL, ...)` returned a context without two of
@@ -936,6 +954,8 @@ two settings.  lts/2.9 and lts/2.1 have the defect.
 
 `test_tls_client` `/null_opts_moved_write` fails on the old code on
 OpenSSL and BoringSSL.
+
+Fixed by commit a85c808e.
 
 ## FIXED (main): a context chosen by SNI did not keep its own TLS version limits
 
@@ -955,6 +975,8 @@ does not (measured on OpenSSL 3.5).  Only OpenSSL has the callback.
 lts/2.9 and lts/2.1 have the defect.
 
 `test_tls_server` `/sni_version` fails on the old code on OpenSSL.
+
+Fixed by commit d37b4f71.
 
 ## FIXED (main): an encrypted key with no `passphrase_cb` stopped a server at a prompt
 
@@ -997,6 +1019,8 @@ lts/2.9 and lts/2.1 have the defect.
 
 `test_tls_server` `/no_option_ignored` fails on the old code on
 BoringSSL, GnuTLS, mbedTLS, and wolfSSL.
+
+Fixed by commit 298b9336.
 
 ## FIXED (main): a resumed TLS session skipped the checks of the context it resumed on
 
@@ -1090,6 +1114,9 @@ On the old code `/trust_scope` fails on OpenSSL, GnuTLS, and mbedTLS,
 but GnuTLS, and `/sni_settings` and `/sni_session_scope` on OpenSSL, the
 only backend that runs those two.
 
+Fixed by commits 17d978a5, 61aa39ea, 3b224bfb, 17d3d643, 683f4d89, and
+c8a73588.
+
 ## FIXED (main): a wolfSSL client's TLS 1.2 handshake failed when its ticket was refused
 
 A client that offers a saved session to a server that can no longer open
@@ -1139,6 +1166,8 @@ tickets, though the page says tickets are off.  It no longer does.
 `test_tls_server` `/session_id_scope` runs that client against two
 contexts.  On the old code it fails on wolfSSL.
 
+Fixed by commit d76a11d6.
+
 ## FIXED (main): GnuTLS and wolfSSL accepted TLS versions below the minimum
 
 `xtc_tls_opts_t.min_version` was not a minimum on two backends.
@@ -1181,6 +1210,8 @@ have both defects.
 the old code it fails on GnuTLS at the 1.0 hello and on wolfSSL at the
 1.1 one.
 
+Fixed by commits 01c91b98, fe277d2e, and 72425a85.
+
 ## FIXED (main): beside a fiber that computes, I/O and timers waited for 64 of its runs
 
 Reported from PostgreSQL running on libxtc, where a query that computes
@@ -1217,9 +1248,10 @@ Measured on one loop, on an x86-64 Linux host, before and after:
 
 A yield between two fibers that do nothing else takes 4 ns more on
 io_uring and 3 on epoll (6 and 4%, about 68 ns before; median of six
-code layouts), and 3% more with a yield budget set.  A loop that never
-yields does not read the clock for this, and its runs take the same
-time.
+code layouts), and 3% more with a yield budget set.  On a 96-CPU
+bare-metal host, where a yield takes longer, the performance gate
+measured 92.8 and 99.8 ns (7.5%).  A loop that never yields does not
+read the clock for this, and its runs take the same time.
 
 What gets worse.  On a saturated loop whose requests compute for long
 and yield, messages between its procs wait longer than before, and so do
@@ -1294,8 +1326,14 @@ with its reply, waits for on a busy loop, one case with another thread
 that sends.  `test_sim_fd_ready` checks under the simulator that a fiber
 that computes does not hold an fd or a timer, and that a busy loop
 without yields does not hold a timer or a message (planted bugs 310,
-311, and 313).  No other simulator test's output changed.  The releases
-of lts/2.9 and lts/2.1 up to 2.9.1 and 2.1.15 have the same defect.
+311, and 313).  No other simulator test's output changed.
+
+The LTS lines 2.9 and 2.1 have the same defect and keep it: the change
+was made there too, and taken out again.  It made a bare yield 10%
+slower on 2.9 (93.0 to 102.7 ns), and on 2.1 it cost requests between
+two loops 8% (1.457 to 1.341 million per second).  Both are over the
+limits of the performance gate for a release.  Their entry has the
+workaround.
 
 ## OPEN: beside a fiber that computes, a batch of file operations holds up other I/O on io_uring
 
