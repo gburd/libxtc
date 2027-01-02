@@ -51,21 +51,23 @@ same 1-on-success/size_t-out contract, gated on the
 ## Tested matrix
 
 Each backend builds the library and runs the m18 TLS suite
-(`test_tls_server`, `test_tls_client`; `test_tls_basic` where present).
+(`test_tls_basic`, `test_tls_client`, `test_tls_server`).
 All certs are generated at runtime with an explicit `-config`, so the
-suite is backend-agnostic.
+suite is backend-agnostic.  The counts are of cases that passed; the
+others skip because the library lacks what they test.
 
-| Backend             | Build | tls_server     | tls_client     | Notes |
+| Backend             | Build | tls_server (22) | tls_client (7) | Notes |
 |---------------------|:-----:|:--------------:|:--------------:|-------|
-| OpenSSL 3.x         |  OK   |      5/5       |     2/2        | Linux Nix; default |
-| LibreSSL 4.2.1      |  OK   |     12/12      |      4/4       | OpenSSL-API.  The build was BROKEN from 1.30 through 2.1.8 and works again in 2.1.9 (see KNOWN_ISSUES); re-verified 2026-12-01: tls_basic 10/10, tls_client 4/4, tls_server 12/12 with 3 skipped for behaviour LibreSSL does not implement (no ClientHello callback, no X509_get_signature_info, no fatal alert on a rejected handshake) |
-| BoringSSL (2026-05) |  OK   |      5/5       |     2/2        | OpenSSL-API; SSL_read_ex shim; static libssl.a + -lstdc++ |
-| mbedTLS 3.x         |  OK   |      5/5       |     2/2        | native backend; client needs mbedtls_ssl_set_hostname(NULL) |
-| GnuTLS 3.x          |  OK   |      5/5       |     2/2        | native backend |
-| wolfSSL 5.x         |  OK   |      5/5       |     2/2        | native backend |
+| OpenSSL 3.5.10      |  OK   |     22/22      |      7/7       | default |
+| LibreSSL 4.2.1      |  OK   | 18/18 +4 skip  |  6/6 +1 skip   | OpenSSL-API.  The build was BROKEN from 1.30 through 2.1.8 and works again in 2.1.9 (see KNOWN_ISSUES) |
+| BoringSSL 698c3e8   |  OK   | 19/19 +3 skip  |      7/7       | OpenSSL-API; SSL_read_ex shim; static libssl.a + -lstdc++ |
+| mbedTLS 3.6.2       |  OK   | 17/17 +5 skip  |  6/6 +1 skip   | native backend; client needs mbedtls_ssl_set_hostname(NULL) |
+| GnuTLS 3.8.9        |  OK   | 17/17 +6 skip  |  5/5 +2 skip   | native backend; its server suite has a 23rd case, `system_policy` |
+| wolfSSL 5.7.2       |  OK   | 17/17 +5 skip  |  6/6 +1 skip   | native backend |
 | SChannel (Windows)  | compile-only | -- | -- | written to the seam; not runtime-verified (no Windows host) |
 
-All listed backends except SChannel are runtime-verified on Linux/Nix.
+All listed backends except SChannel were run on 2027-01-01, on Debian 13;
+`test_tls_basic` passed 10/10 on each.
 Dedicated CI jobs (`tls-backends`) re-build and re-run the suite on
 every push: the GitHub mirror covers openssl, gnutls, wolfssl,
 mbedtls (built 3.x from source -- apt ships an incompatible 2.x), and

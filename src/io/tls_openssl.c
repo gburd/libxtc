@@ -137,6 +137,7 @@ struct xtc_tls {
 	struct ktls_sig *sig;              /* the bracket of the OpenSSL call
 	                                    * in progress, or NULL */
 	int              ssl_wpend;        /* an SSL_write wants a retry */
+	int              started;          /* the handshake has begun */
 };
 
 #include "tls_common.h"   /* after struct xtc_tls: shared want-flag accessors */
@@ -290,6 +291,28 @@ clienthello_sni(SSL *ssl, char *out, size_t outsz)
 	return 1;
 }
 
+/*
+ * Narrow ssl's version range to what ctx also allows; SSL_set_SSL_CTX
+ * leaves it at the listener's.  Never widen it: a listener that takes
+ * only TLS 1.3 stays that way when the chosen context sets no minimum.
+ * (0, no limit, is below every version.)  Returns 0 on failure.
+ */
+static int
+narrow_versions(SSL *ssl, SSL_CTX *ctx)
+{
+	long lo = SSL_CTX_get_min_proto_version(ctx);
+	long hi = SSL_CTX_get_max_proto_version(ctx);
+	long cur = SSL_get_max_proto_version(ssl);
+
+	if (lo > SSL_get_min_proto_version(ssl) &&
+	    SSL_set_min_proto_version(ssl, lo) != 1)
+		return 0;
+	if (hi != 0 && (cur == 0 || hi < cur) &&
+	    SSL_set_max_proto_version(ssl, hi) != 1)
+		return 0;
+	return 1;
+}
+
 static int
 client_hello_cb(SSL *ssl, int *al, void *arg)
 {
@@ -300,7 +323,6 @@ client_hello_cb(SSL *ssl, int *al, void *arg)
 	char                name[256];
 	int                 have_name;
 
-	(void)al;
 	if (c == NULL || c->sni_cb == NULL)
 		return SSL_CLIENT_HELLO_SUCCESS;
 
@@ -331,6 +353,10 @@ client_hello_cb(SSL *ssl, int *al, void *arg)
 			return SSL_CLIENT_HELLO_SUCCESS;  /* keep current */
 		SSL_set_options(ssl, SSL_CTX_get_options(chosen->ssl_ctx));
 		SSL_set_verify(ssl, vmode, NULL);
+		if (!narrow_versions(ssl, chosen->ssl_ctx)) {
+			*al = SSL_AD_INTERNAL_ERROR;
+			return SSL_CLIENT_HELLO_ERROR;
+		}
 	}
 	return SSL_CLIENT_HELLO_SUCCESS;
 }
@@ -648,12 +674,9 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 		return XTC_E_NOMEM;
 	}
 
-	if (opts == NULL)
-		goto done;
-
 	/*
-	 * ---- Server-safe hardening (applied unconditionally; documented
-	 * defaults, not knobs) ----
+	 * ---- Server-safe hardening (applied unconditionally, so also with
+	 * NULL opts; documented defaults, not knobs) ----
 	 *   - No TLS compression (CRIME).
 	 *   - No renegotiation (a DB server never needs it; disabling it
 	 *     removes a DoS / attack surface).  SSL_OP_NO_RENEGOTIATION
@@ -674,14 +697,16 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	SSL_CTX_set_options(c->ssl_ctx, SSL_OP_NO_TICKET);
 #endif
 
+	if (opts == NULL)
+		goto done;
+
 	/* ---- Passphrase callback for an encrypted key (must be set before
-	 * the key load below). ---- */
-	if (opts->passphrase_cb != NULL) {
-		c->passphrase_cb       = opts->passphrase_cb;
-		c->passphrase_userdata = opts->passphrase_userdata;
-		SSL_CTX_set_default_passwd_cb(c->ssl_ctx, passphrase_shim);
-		SSL_CTX_set_default_passwd_cb_userdata(c->ssl_ctx, c);
-	}
+	 * the key load below).  Set even when the caller has none: without
+	 * one OpenSSL prompts on the terminal and waits. ---- */
+	c->passphrase_cb       = opts->passphrase_cb;
+	c->passphrase_userdata = opts->passphrase_userdata;
+	SSL_CTX_set_default_passwd_cb(c->ssl_ctx, passphrase_shim);
+	SSL_CTX_set_default_passwd_cb_userdata(c->ssl_ctx, c);
 
 	/* ---- Certificate (PEM chain file) ---- */
 	if (opts->cert_file != NULL) {
@@ -710,6 +735,13 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	}
 
 	/* ---- Minimum TLS version ---- */
+	/* A window with nothing in it, or a maximum no library has, which
+	 * LibreSSL would take. */
+	if (opts->max_version > XTC_TLS_VER_13 || (opts->max_version != 0 &&
+	    opts->min_version > opts->max_version)) {
+		xtc_tls_ctx_destroy(c);
+		return XTC_E_INVAL;
+	}
 	if (opts->min_version != 0) {
 		int v = xtc_ver_to_openssl(opts->min_version);
 		if (SSL_CTX_set_min_proto_version(c->ssl_ctx, v) <= 0) {
@@ -1168,6 +1200,8 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 		return XTC_E_INVAL;
 	if (tls->ctx != NULL && tls->ctx->role != XTC_TLS_CLIENT)
 		return XTC_OK;   /* no-op on the server side */
+	if (tls->started)
+		return XTC_E_INVAL;   /* must precede xtc_tls_handshake */
 	if (name == NULL || name[0] == '\0') {
 		(void)SSL_set_tlsext_host_name(tls->ssl, NULL);
 		/* Clear the name check (tls_set1_peername with NULL).
@@ -1226,6 +1260,7 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 static void
 tls_op_begin(xtc_tls_t *tls)
 {
+	tls->started = 1;
 	ERR_clear_error();
 	xtc_tls_clear_wants(tls);
 }

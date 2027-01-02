@@ -104,6 +104,7 @@ struct xtc_tls {
 	xtc_tls_ctx_t       *ctx;
 	int                  fd;
 	mbedtls_ssl_context  ssl;
+	int                  started;   /* the handshake has begun */
 	int                  wants_read;
 	int                  wants_write;
 };
@@ -314,12 +315,14 @@ xtc_tls_ctx_create(xtc_tls_role_t role,
 	xtc_tls_opts_t        opts_full;
 	struct xtc_tls_ctx *c;
 	int                 rc;
-	int                 endpoint;
+	int                 endpoint, vmin, vmax;
 
 	if (out == NULL)
 		return XTC_E_INVAL;
 	*out = NULL;
-	if ((rc = __xtc_tls_opts_in(&opts, &opts_full)) != XTC_OK)
+	if ((rc = __xtc_tls_opts_in(&opts, &opts_full)) != XTC_OK ||
+	    (rc = xtc_tls_crl_nosys(opts)) != XTC_OK ||
+	    (rc = xtc_tls_version_window(opts, &vmin, &vmax)) != XTC_OK)
 		return rc;
 
 	if ((rc = __os_calloc(1, sizeof(*c), (void **)&c)) != XTC_OK)
@@ -581,6 +584,8 @@ xtc_tls_set_hostname(xtc_tls_t *tls, const char *name)
 		return XTC_E_INVAL;
 	if (tls->ctx->role != XTC_TLS_CLIENT)
 		return XTC_OK;   /* no-op on the server side */
+	if (tls->started)
+		return XTC_E_INVAL;   /* must precede xtc_tls_handshake */
 	if (name != NULL && name[0] == '\0')
 		name = NULL;
 	rc = mbedtls_ssl_set_hostname(&tls->ssl, name);
@@ -613,6 +618,7 @@ xtc_tls_handshake(xtc_tls_t *tls)
 
 	xtc_tls_clear_wants(tls);
 
+	tls->started = 1;
 	rc = mbedtls_ssl_handshake(&tls->ssl);
 	if (rc == 0) {
 		/* REQUEST server (VERIFY_OPTIONAL): no certificate is fine,
@@ -643,8 +649,11 @@ xtc_tls_read(xtc_tls_t *tls, void *buf, size_t buflen, size_t *out_n)
 		return XTC_E_INVAL;
 
 	*out_n           = 0;
-	xtc_tls_clear_wants(tls);
-
+	/* mbedtls_ssl_read would run an unfinished handshake itself, without
+	 * the check of a client's certificate that follows one.  A finished
+	 * one costs this call nothing but that check. */
+	if ((rc = xtc_tls_handshake(tls)) != XTC_OK)
+		return rc;
 	rc = mbedtls_ssl_read(&tls->ssl, (unsigned char *)buf, buflen);
 	if (rc == 0 && buflen > 0)
 		return XTC_E_IO;   /* transport EOF without close_notify */
@@ -669,8 +678,8 @@ xtc_tls_write(xtc_tls_t *tls, const void *buf, size_t buflen, size_t *out_n)
 		return XTC_E_INVAL;
 
 	*out_n           = 0;
-	xtc_tls_clear_wants(tls);
-
+	if ((rc = xtc_tls_handshake(tls)) != XTC_OK)   /* as in xtc_tls_read */
+		return rc;
 	rc = mbedtls_ssl_write(&tls->ssl, (const unsigned char *)buf, buflen);
 	if (rc >= 0) {
 		*out_n = (size_t)rc;

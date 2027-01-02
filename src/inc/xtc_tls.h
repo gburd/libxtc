@@ -183,6 +183,15 @@ typedef int (*xtc_tls_passphrase_cb_t)(char *buf, int size, void *userdata);
  * xtc_tls_ctx_create call only; the implementation copies any data
  * it needs before returning.
  *
+ * Not every backend implements every option.  crl_file and crl_dir are
+ * implemented on the OpenSSL backend only, and are XTC_E_NOSYS from
+ * xtc_tls_ctx_create on the others.  Any other option is ignored where
+ * it is not implemented: cipher_list, ciphersuites_13, groups, and
+ * passphrase_cb on every backend but OpenSSL (BoringSSL also ignores
+ * ciphersuites_13 and groups), prefer_server_ciphers on GnuTLS,
+ * SChannel, and mbedTLS at TLS 1.3, and cert_file, key_file, ca_file,
+ * and alpn_protos on SChannel.
+ *
  * Fields:
  *   cert_file    Path to the PEM certificate file.  Required for
  *                SERVER role; ignored (may be NULL) for CLIENT role
@@ -216,11 +225,17 @@ typedef int (*xtc_tls_passphrase_cb_t)(char *buf, int size, void *userdata);
  *                negotiation.
  *
  *   min_version  Minimum TLS version to accept.  Use XTC_TLS_VER_12
- *                or XTC_TLS_VER_13.  0 means "backend default"
- *                (typically TLS 1.2).
+ *                or XTC_TLS_VER_13.  0 means TLS 1.2; on OpenSSL it
+ *                means the library's own default, which a system's
+ *                openssl.cnf can set, and @SECLEVEL=0 in cipher_list
+ *                lowers to TLS 1.0.  A GnuTLS older than 3.6.3 accepts
+ *                TLS 1.0 and 1.1 whatever this is.
  *
- *   max_version  Maximum TLS version to offer.  0 means "backend
- *                default" (typically TLS 1.3).
+ *   max_version  Maximum TLS version to offer.  0 means the newest the
+ *                backend has (TLS 1.3; 1.2 on SChannel).  A value that
+ *                is not one of the two, in either field, is
+ *                XTC_E_INVAL, and so is a minimum above the maximum;
+ *                OpenSSL also takes the older versions it knows.
  *
  * Additions (all optional; a zeroed addition behaves as before 1.24 --
  * except that since 1.50 a zeroed CLIENT opts verifies the server):
@@ -303,7 +318,8 @@ typedef struct xtc_tls_opts {
  *	                or (mbedTLS only: no platform trust store) a
  *	                verifying CLIENT has no ca_file
  *	  XTC_E_NOMEM   on allocation failure
- *	  XTC_E_NOSYS   if TLS support was not compiled in
+ *	  XTC_E_NOSYS   if TLS support was not compiled in, or opts sets
+ *	                crl_file or crl_dir on a backend without them
  */
 XTC_API int  xtc_tls_ctx_create(xtc_tls_role_t role,
                                 const xtc_tls_opts_t *opts,
@@ -363,9 +379,12 @@ XTC_API int  xtc_tls_create(xtc_tls_ctx_t *ctx, int fd, xtc_tls_t **out);
  * During the handshake, after the ClientHello is parsed but before the
  * certificate is chosen, the callback fires with the requested
  * server_name (the SNI host, or NULL if the client sent none) and may
- * return a DIFFERENT, pre-created xtc_tls_ctx_t whose certificate / key /
- * CA / verify-mode is then used for the rest of THIS handshake -- exactly
- * OpenSSL's SSL_CTX_set_client_hello_cb + SSL_set_SSL_CTX shape.
+ * return a DIFFERENT, pre-created xtc_tls_ctx_t for the rest of THIS
+ * handshake -- OpenSSL's SSL_CTX_set_client_hello_cb + SSL_set_SSL_CTX
+ * shape.  What follows from the returned context: its certificate and
+ * key, CA and verify mode, CRLs, cipher_list and ciphersuites_13, ALPN
+ * list, and its min_version and max_version where they are stricter than
+ * the listener's.  groups stays the listener's.
  *
  * Contract:
  *   - Return a pointer to one of your pre-created SERVER xtc_tls_ctx_t to
@@ -460,7 +479,8 @@ XTC_API int  xtc_tls_create_transport(xtc_tls_ctx_t *ctx,
  * does): a certificate that chains to a trusted CA but names a
  * DIFFERENT host fails the handshake.  The name is only enforced when
  * the context verifies peers.  name is copied; NULL or "" clears it
- * (chain-only verification).  Must be called before xtc_tls_handshake.
+ * (chain-only verification).  Must be called before the handshake
+ * starts; later, with a name or NULL, it is XTC_E_INVAL.
  * Ignored (harmless) on a SERVER connection.  Implemented on the
  * OpenSSL, GnuTLS, wolfSSL and mbedTLS backends (before 1.50 only
  * OpenSSL checked the name; the others returned XTC_E_NOSYS); still
@@ -561,6 +581,11 @@ XTC_API void xtc_tls_destroy(xtc_tls_t *tls);
  *	  XTC_E_IO      the peer or transport failed (EOF without close_notify,
  *	                reset, send/recv error); tear the connection down
  *	  (other)       backend-specific hard error; connection must be torn down
+ *
+ *	Complete the handshake before the first xtc_tls_read or
+ *	xtc_tls_write.  On an unfinished one GnuTLS and SChannel fail those
+ *	calls; the other backends run the handshake from them, with the
+ *	same checks and the same errors as here.
  *
  *	There is no built-in handshake deadline: pass the time left before
  *	your own deadline as the xtc_proc_wait_fd timeout (xtc_tls(3)).
