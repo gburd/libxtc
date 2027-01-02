@@ -604,7 +604,7 @@ test_aio_busy_runs(const MunitParameter p[], void *d)
 #define WIDE_MAX     15   /* runs for WIDE_STEPS steps: 10 or 11 */
 #define WIDE_PIPES   80
 #define WIDE_WRITERS 4
-static int g_wide_left, g_wide_runs, g_wide_stop, g_wide_at, g_wide_fd;
+static int g_wide_left, g_wide_runs, g_wide_stop, g_wide_at;
 static int g_wide_pipe[WIDE_PIPES][2];
 static xtc_atomic_pid_t g_wide_pid;
 static int g_wide_parked, g_wide_bad;
@@ -692,6 +692,8 @@ wide_pipe_writer(void *arg)
 }
 
 #if defined(__linux__)
+static int g_wide_fd;
+
 static void
 wide_direct_writer(void *arg)
 {
@@ -828,13 +830,20 @@ test_aio_busy_wide(const MunitParameter p[], void *d)
  * Counted in requests that start while the sleeper's timer is due or the
  * message is under way, so a slow host does not matter.  With requests of
  * 1 ms each run alone is as long as the loop's time bound.
+ *
+ * In /busy_served_yield each request is two runs of 2 ms with a yield
+ * between them.  The loop polls at once after a long run that yields, and
+ * must not take every ready connection then.  In /busy_served_hog a fiber
+ * that computes for 10 ms at a time runs beside the connections, and a
+ * timer waits for about one batch of them, although the loop may take
+ * several after each of that fiber's runs.
  */
 #define SERVED_CONNS  64
 #define SERVED_STEPS  10
-#define SERVED_MAX    (SERVED_STEPS * 32)
 static int64_t g_sv_work, g_sv_due;
-static int g_sv_left, g_sv_late, g_sv_bad;
+static int g_sv_left, g_sv_late, g_sv_bad, g_sv_kind;
 static xtc_pid_t g_sv_ping, g_sv_pong;
+enum { SERVED_PLAIN, SERVED_YIELD, SERVED_HOG };
 
 static void
 served_conn(void *arg)
@@ -855,20 +864,40 @@ served_conn(void *arg)
 			g_sv_late++;
 		while (xtc_clock_mono() - t0 < g_sv_work)
 			;
+		if (g_sv_kind == SERVED_YIELD) {
+			xtc_yield();
+			t0 = xtc_clock_mono();
+			while (xtc_clock_mono() - t0 < g_sv_work)
+				;
+		}
 		if (write(fd[1], "x", 1) != 1)
 			g_sv_bad++;
 	}
 }
 
 static void
+served_hog(void *arg)
+{
+	int64_t t0, start = xtc_clock_mono();
+	(void)arg;
+	while (g_sv_left > 0 && xtc_clock_mono() - start < BUSY_BOUND_NS) {
+		t0 = xtc_clock_mono();
+		while (xtc_clock_mono() - t0 < BUSY_RUN_NS)
+			;
+		xtc_yield();
+	}
+}
+
+static void
 served_sleeper(void *arg)
 {
+	int64_t ns = g_sv_kind == SERVED_HOG ? BUSY_RUN_NS : 1000 * 1000;
 	int i;
 	(void)arg;
 	(void)xtc_proc_sleep(5 * 1000 * 1000);   /* all have run once */
 	for (i = 0; i < SERVED_STEPS; i++) {
-		g_sv_due = xtc_clock_mono() + 1000 * 1000;
-		(void)xtc_proc_sleep(1000 * 1000);
+		g_sv_due = xtc_clock_mono() + ns;
+		(void)xtc_proc_sleep(ns);
 		g_sv_due = 0;
 	}
 	g_sv_left--;
@@ -915,51 +944,52 @@ served_ping(void *arg)
 	g_sv_left--;
 }
 
-/* Ten timers, or ten messages with a reply, at each length of request. */
+/* Ten timers, or ten messages with a reply, beside requests of work_ns. */
 static void
-served_case(int msg)
+served_case(int kind, int msg, int64_t work_ns, int max)
 {
-	static const int64_t work[2] = { 100 * 1000, 1000 * 1000 };
 	xtc_loop_t *loop;
-	int i, k;
+	int i;
 
-	for (k = 0; k < 2; k++) {
-		g_sv_work = work[k];
-		g_sv_left = 1;
-		g_sv_due = g_sv_late = g_sv_bad = 0;
-		munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
-		for (i = 0; i < SERVED_CONNS; i++) {
-			munit_assert_int(pipe(g_wide_pipe[i]), ==, 0);
-			munit_assert_int((int)write(g_wide_pipe[i][1], "x", 1),
-			    ==, 1);
-			munit_assert_int(xtc_proc_spawn(loop, served_conn,
-			    (void *)(intptr_t)i, NULL, NULL), ==, XTC_OK);
-		}
-		if (msg)
-			munit_assert_int(xtc_proc_spawn(loop, served_pong,
-			    NULL, NULL, &g_sv_pong), ==, XTC_OK);
-		munit_assert_int(xtc_proc_spawn(loop, msg ? served_ping :
-		    served_sleeper, NULL, NULL, NULL), ==, XTC_OK);
-		munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
-		xtc_loop_destroy(loop);
-		for (i = 0; i < SERVED_CONNS; i++) {
-			close(g_wide_pipe[i][0]);
-			close(g_wide_pipe[i][1]);
-		}
-		munit_logf(MUNIT_LOG_INFO, "%d us: %d %s waited for %d "
-		    "requests", (int)(g_sv_work / 1000), SERVED_STEPS,
-		    msg ? "messages with a reply" : "timers", g_sv_late);
-		munit_assert_int(g_sv_left, ==, 0);
-		munit_assert_int(g_sv_bad, ==, 0);
-		munit_assert_int(g_sv_late, <=, SERVED_MAX);
+	g_sv_kind = kind;
+	g_sv_work = work_ns;
+	g_sv_left = 1;
+	g_sv_due = g_sv_late = g_sv_bad = 0;
+	munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+	for (i = 0; i < SERVED_CONNS; i++) {
+		munit_assert_int(pipe(g_wide_pipe[i]), ==, 0);
+		munit_assert_int((int)write(g_wide_pipe[i][1], "x", 1), ==, 1);
+		munit_assert_int(xtc_proc_spawn(loop, served_conn,
+		    (void *)(intptr_t)i, NULL, NULL), ==, XTC_OK);
 	}
+	if (kind == SERVED_HOG)
+		munit_assert_int(xtc_proc_spawn(loop, served_hog, NULL, NULL,
+		    NULL), ==, XTC_OK);
+	if (msg)
+		munit_assert_int(xtc_proc_spawn(loop, served_pong, NULL, NULL,
+		    &g_sv_pong), ==, XTC_OK);
+	munit_assert_int(xtc_proc_spawn(loop, msg ? served_ping :
+	    served_sleeper, NULL, NULL, NULL), ==, XTC_OK);
+	munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+	xtc_loop_destroy(loop);
+	for (i = 0; i < SERVED_CONNS; i++) {
+		close(g_wide_pipe[i][0]);
+		close(g_wide_pipe[i][1]);
+	}
+	munit_logf(MUNIT_LOG_INFO, "%d us: %d %s waited for %d requests",
+	    (int)(g_sv_work / 1000), SERVED_STEPS,
+	    msg ? "messages with a reply" : "timers", g_sv_late);
+	munit_assert_int(g_sv_left, ==, 0);
+	munit_assert_int(g_sv_bad, ==, 0);
+	munit_assert_int(g_sv_late, <=, max);
 }
 
 static MunitResult
 test_aio_busy_served_timer(const MunitParameter p[], void *d)
 {
 	(void)p; (void)d;
-	served_case(0);
+	served_case(SERVED_PLAIN, 0, 100 * 1000, SERVED_STEPS * 32);
+	served_case(SERVED_PLAIN, 0, 1000 * 1000, SERVED_STEPS * 32);
 	return MUNIT_OK;
 }
 
@@ -967,7 +997,105 @@ static MunitResult
 test_aio_busy_served_msg(const MunitParameter p[], void *d)
 {
 	(void)p; (void)d;
-	served_case(1);
+	served_case(SERVED_PLAIN, 1, 100 * 1000, 32);
+	served_case(SERVED_PLAIN, 1, 1000 * 1000, 32);
+	return MUNIT_OK;
+}
+
+static MunitResult
+test_aio_busy_served_yield(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	served_case(SERVED_YIELD, 0, 2000 * 1000, 200);
+	served_case(SERVED_YIELD, 1, 2000 * 1000, 280);
+	return MUNIT_OK;
+}
+
+static MunitResult
+test_aio_busy_served_hog(const MunitParameter p[], void *d)
+{
+	(void)p; (void)d;
+	served_case(SERVED_HOG, 0, 100 * 1000, SERVED_STEPS * 32);
+	return MUNIT_OK;
+}
+
+/*
+ * Two cases that each depend on one part of the rule for a poll.  Counted
+ * in runs of 10 ms.
+ *
+ *   sleep  two fibers sleep 100 us after each run and never yield, so
+ *          timers refill the run queue each time it empties.  An fd that
+ *          is ready must be served all the same.
+ *   yield  four fibers compute and yield.  A byte that arrives in the
+ *          middle of their turn is served within about that turn.
+ */
+static int g_echo_yield, g_echo_asked;
+
+static void
+echo_compute(void *arg)
+{
+	int64_t t0, start = xtc_clock_mono();
+	(void)arg;
+	while (g_wide_left > 0 && xtc_clock_mono() - start < BUSY_BOUND_NS) {
+		t0 = xtc_clock_mono();
+		while (xtc_clock_mono() - t0 < BUSY_RUN_NS)
+			;
+		g_wide_runs++;
+		/* The second run to end after the reader asked. */
+		if (g_echo_asked > 0 && --g_echo_asked == 0 &&
+		    write(g_wide_pipe[0][1], "x", 1) != 1)
+			g_wide_bad++;
+		if (g_echo_yield)
+			xtc_yield();
+		else
+			(void)xtc_proc_sleep(100 * 1000);
+	}
+}
+
+static void
+echo_reader(void *arg)
+{
+	uint32_t rev;
+	char c;
+	int i;
+	(void)arg;
+	for (i = 0; i < WIDE_STEPS; i++) {
+		g_echo_asked = 2;
+		if (xtc_proc_wait_fd(g_wide_pipe[0][0], XTC_IO_READABLE, -1,
+		        &rev) != XTC_OK ||
+		    read(g_wide_pipe[0][0], &c, 1) != 1)
+			g_wide_bad++;
+	}
+	wide_done();
+}
+
+static MunitResult
+test_aio_busy_echo(const MunitParameter p[], void *d)
+{
+	xtc_loop_t *loop;
+	int i;
+	(void)p; (void)d;
+
+	for (g_echo_yield = 0; g_echo_yield < 2; g_echo_yield++) {
+		g_wide_left = 1;
+		g_wide_runs = g_wide_bad = g_echo_asked = 0;
+		munit_assert_int(pipe(g_wide_pipe[0]), ==, 0);
+		munit_assert_int(xtc_loop_create(&loop), ==, XTC_OK);
+		for (i = 0; i < (g_echo_yield ? 4 : 2); i++)
+			munit_assert_int(xtc_proc_spawn(loop, echo_compute,
+			    NULL, NULL, NULL), ==, XTC_OK);
+		munit_assert_int(xtc_proc_spawn(loop, echo_reader, NULL, NULL,
+		    NULL), ==, XTC_OK);
+		munit_assert_int(xtc_loop_run(loop), ==, XTC_OK);
+		xtc_loop_destroy(loop);
+		close(g_wide_pipe[0][0]);
+		close(g_wide_pipe[0][1]);
+		munit_logf(MUNIT_LOG_INFO, "%s: %d steps in %d runs",
+		    g_echo_yield ? "yield" : "sleep", WIDE_STEPS, g_wide_at);
+		munit_assert_int(g_wide_left, ==, 0);
+		munit_assert_int(g_wide_bad, ==, 0);
+		munit_assert_int(g_wide_at, <=, g_echo_yield ? 68 : 80);
+	}
 	return MUNIT_OK;
 }
 #endif
@@ -2670,6 +2798,9 @@ static MunitTest tests[] = {
 	{ "/busy_wide",         test_aio_busy_wide,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/busy_served_timer", test_aio_busy_served_timer, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 	{ "/busy_served_msg",   test_aio_busy_served_msg,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/busy_served_yield", test_aio_busy_served_yield, NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/busy_served_hog",   test_aio_busy_served_hog,   NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
+	{ "/busy_echo",         test_aio_busy_echo,         NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },
 #endif
 #if defined(__linux__)
 	{ "/space",             test_aio_space,             NULL, NULL, MUNIT_TEST_OPTION_NONE, NULL },

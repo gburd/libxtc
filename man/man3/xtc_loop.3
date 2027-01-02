@@ -107,9 +107,13 @@ its waker fires or the timer / fd it parked on becomes ready.
 .El
 .Pp
 The loop polls for I/O and fires due timers when its run queue is empty.
-While tasks keep it busy it does so after 64 runs; once about 1 ms has
+While tasks keep it busy it does so after 64 runs, or, once about 1 ms has
 passed, as soon as every task that was queued at the last poll has had
-its turn; and at once after a run of 1 ms or more that ends in a yield.
+its turn.
+After a run of 1 ms or more that ends in a yield it fires due timers and
+takes in wakes from other threads at once, and it takes ready fds and
+completions too, unless tasks from the last poll still wait
+.Pq 16 or more, if the task's run before that one was long as well .
 It never interrupts a run, so a completed file operation, a ready fd, or
 a due timer waits for the run that is in progress, and then for the
 tasks already queued ahead of the one it wakes.
