@@ -49,9 +49,9 @@ style, each seed turns on its own mix of failing fsyncs, torn writes,
 a full disk, stale reads, buggify, a fault point inside the window, and
 reordered completions.  Every seed runs twice and must replay.
 
-Two planted bugs show it catches what it is for: acknowledging without
-the fsync, and creating the log without fsyncing its directory.  Both
-fail within the first seeds.  While it was being written, the harness
+Three planted bugs show it catches what it is for: acknowledging without
+the fsync, creating the log without fsyncing its directory, and opening
+a log that is damaged in the middle.  Each fails within the first seeds.  While it was being written, the harness
 also found a real bug in the engine: the first `kv_open` took a short
 read for the end of the log.
 
