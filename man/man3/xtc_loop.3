@@ -124,6 +124,13 @@ and every pending timer has fired or been cancelled.
 flips a flag that causes the loop to return after the current task
 step completes.
 .Pp
+The loop polls for I/O and fires due timers when its run queue is empty.
+While tasks keep it busy it does so after every 64 runs, however long
+those take, so beside a task that computes for 10 ms at a time and
+yields, a ready fd, a completion, or a due timer can wait 0.64 s.
+.Pa docs/KNOWN_ISSUES.md
+says what such a task can do instead of yielding.
+.Pp
 .Fn xtc_loop_wake
 nudges a loop's poller out of its I/O wait from any OS thread, so it
 re-polls and re-checks runnability.

@@ -26,6 +26,8 @@ produces.  The page now shows the tested `14_tls_echo.c`, which closes
 that one connection.  The example loop in xtc_tls(3) did the same and is
 corrected as well.  2.1.15 has all three texts, and 2.1.16 corrects them.
 
+Fixed by commits cb12eec8 and 360af698.
+
 ## FIXED (2.9.2): two lock files and two headers did not carry PostgreSQL's notice
 
 `src/ptc/lock_lw.c` and `src/ptc/lock_lr.c` said in their headers that
@@ -541,6 +543,8 @@ test then sends the next client nothing.
 `test_tnt_close` covers each of these but the last, and fails before on
 io_uring and epoll alike.  kqueue was not run.
 
+Fixed by commit 082eb1f7.
+
 ## OPEN: an `xtc_tnt` operation that gets no memory never completes
 
 `xtc_tnt_submit_recv`, `xtc_tnt_io_send`, `xtc_tnt_io_send_owned`, and
@@ -606,6 +610,8 @@ running executor with preemption and while other threads create and
 destroy loops, and fails before.  `/fn_old_loop` and `/fn_old_loop_aio`
 destroy inherited loops in both orders.
 
+Fixed by commits 2a6238d7, ecb44d1f, and 95d7e0e7.
+
 ## FIXED (2.9.2): a child process could end a server or a supervisor in its parent
 
 A security fix.  An `xtc_app` asks a child to finish with a message of
@@ -631,6 +637,8 @@ sender with the pid `xtc_xproc_recv_from` returned.
 `test_xproc` `/child_cannot_drain` tries all four in both directions and
 fails before.  `test_sim_forged_down` sends such messages across three
 loops; planted bug 312 takes one and is caught at the first seed.
+
+Fixed by commit e5911f6e.
 
 ## FIXED (2.9.2): a supervised child whose restart failed was gone, and nothing said so
 
@@ -692,6 +700,8 @@ is a fresh image (`opts.argv`, `xtc_xproc_spawn_entry`).
 `test_osproc` `/fn_no_fd_leak` and `/fn_fd_reuse`, and `test_app`
 `/drain_child_sigterm`, fail before.
 
+Fixed by commits 47115495 and 95d7e0e7.
+
 ## FIXED (2.9.2): after a timeout, `xtc_osproc_call` returned the previous request's reply
 
 A security fix.  `xtc_osproc_call` sends a request to a worker process
@@ -715,6 +725,8 @@ stop working.
 
 `test_isolated` `/call_after_timeout` and `/call_timeout_covers_send`
 fail before.
+
+Fixed by commits e125d505 and 3c8cee27.
 
 ## FIXED (2.9.2): a child process could answer an `xtc_svr_call` made in its parent
 
@@ -776,6 +788,8 @@ real one, and a child process is sent plain messages.
 `test_sim_forged_down` sends forged replies, calls, and requests across
 three loops; planted bugs 304 to 307 each take one of them again and
 are caught at the first seed.
+
+Fixed by commit 409fb53d.
 
 ## OPEN: a forked callback that makes a loop can spin for good if the parent was starting loops
 
@@ -853,6 +867,8 @@ SChannel.  2.9.1 and 2.1.15 have the defect.
 wolfSSL, `test_tls_server` `/first_io_checks_client` on mbedTLS, and
 `test_tls_client` `/name_fixed_at_start` on all but wolfSSL.
 
+Fixed by commits 6ec9e3ef and 3a0ed25e.
+
 ## FIXED (2.9.2): an OpenSSL context from NULL opts missed part of the hardening
 
 `xtc_tls_ctx_create(role, NULL, ...)` returned a context without two of
@@ -867,6 +883,8 @@ two settings.  2.9.1 and 2.1.15 have the defect.
 
 `test_tls_client` `/null_opts_moved_write` fails on the old code on
 OpenSSL and BoringSSL.
+
+Fixed by commit ec6e7836.
 
 ## FIXED (2.9.2): a context chosen by SNI did not keep its own TLS version limits
 
@@ -886,6 +904,8 @@ does not (measured on OpenSSL 3.5).  Only OpenSSL has the callback.
 2.9.1 and 2.1.15 have the defect.
 
 `test_tls_server` `/sni_version` fails on the old code on OpenSSL.
+
+Fixed by commit 15908d4e.
 
 ## FIXED (2.9.2): an encrypted key with no `passphrase_cb` stopped a server at a prompt
 
@@ -923,6 +943,8 @@ them; the development releases refuse them.
 
 `test_tls_server` `/crl_not_ignored` fails on the old code on GnuTLS,
 mbedTLS, and wolfSSL.
+
+Fixed by commit 8938ba99.
 
 ## FIXED (2.9.2): a resumed TLS session skipped the checks of the context it resumed on
 
@@ -1018,6 +1040,9 @@ On the old code `/trust_scope` fails on OpenSSL, GnuTLS, and mbedTLS,
 but GnuTLS, and `/sni_settings` and `/sni_session_scope` on OpenSSL, the
 only backend that runs those two.
 
+Fixed by commits 49941efc, fde20de6, a56d84ae, b1627d0b,
+531b3f98, acab6179, and e3e74863.
+
 ## FIXED (2.9.2): a wolfSSL client's TLS 1.2 handshake failed when its ticket was refused
 
 A client that offers a saved session to a server that can no longer open
@@ -1067,6 +1092,8 @@ tickets, though the page says tickets are off.  It no longer does.
 `test_tls_server` `/session_id_scope` runs that client against two
 contexts.  On the old code it fails on wolfSSL.
 
+Fixed by commit ec72eea6.
+
 ## FIXED (2.9.2): GnuTLS and wolfSSL accepted TLS versions below the minimum
 
 `xtc_tls_opts_t.min_version` was not a minimum on two backends.
@@ -1114,6 +1141,67 @@ have both defects.
 1.2 ClientHello and pairs a 1.2-only server with a 1.3-only client.  On
 the old code it fails on GnuTLS at the 1.0 hello and on wolfSSL at the
 1.1 one.
+
+Fixed by commits adaba255, 347b4689, e394636f, and 33a068ab.
+
+## OPEN: beside a fiber that computes and yields, I/O and timers wait for 64 of its runs
+
+A loop polls for I/O and fires due timers when its run queue is empty,
+and otherwise after every 64 runs, however long those take.  A fiber
+that computes and calls `xtc_yield` or `xtc_yield_if_due` is queued
+again at once, so the queue is never empty.  With runs of 10 ms,
+whatever else on that loop waits for a file, a socket, or a time can
+wait 0.64 s.  Reported from PostgreSQL running on libxtc.  Per second
+beside one such fiber, each fiber doing one thing at a time (2.9.1; the
+same with 2.9.2):
+
+| | 8 kB writes | socket round trips | 1 ms sleeps |
+|---|---|---|---|
+| `xtc_yield`, io_uring | 1.8 | 1.8 | 1.8 |
+| `xtc_yield`, epoll | 50 to 100 | 2.6 to 3.4 | 2.6 to 3.4 |
+| `give_way` below, io_uring | 50 | 50 | 99.8 |
+| `give_way` below, epoll | 99.8 | 99.8 | 99.8 |
+
+What to do: let the fiber that computes wait for a descriptor that is
+always ready, where it would call `xtc_yield`.  It parks then, and the
+loop polls before it runs again.
+
+<!-- fragment -->
+```c
+/* Give way on a loop that also serves I/O and timers.  `ready` is the
+ * write end of a pipe that belongs to this process alone and to which
+ * nobody writes, so it can always be written. */
+static void
+give_way(int ready)
+{
+    uint32_t rev = 0;
+
+    if (xtc_proc_wait_fd(ready, XTC_IO_WRITABLE | XTC_WAIT_FD_ONLY, -1,
+            &rev) != XTC_OK || (rev & XTC_IO_WRITABLE) == 0)
+        xtc_yield();
+}
+```
+
+It needs a process (`xtc_proc_spawn`), and a pipe for each: in a bare
+coroutine, or with a pipe that two processes share, it does no more than
+`xtc_yield`.  Keep both ends of the pipe open.  Each call registers the
+descriptor again, so call it after a run of a millisecond or more
+(`xtc_yield_check` says when), not in place of every yield.  Beside two
+fibers that compute, the rates of `give_way` halve.  Poll and select
+were measured as well, and behave as epoll does; kqueue and Windows were
+not.
+
+The development releases from 2027.01.02 on poll after each long run
+that ends in a yield, and get 99.8 of each per second with `xtc_yield`.
+That change is not in 2.9.2, because of what it costs:
+
+- A yield between fibers that do nothing else took 102.7 ns with it and
+  93.0 without.  The release's performance gate, which allows 10%,
+  found it 12.2% and 12.6% slower than 2.9.1.
+- On a loop whose requests all compute and yield, messages between
+  fibers wait much longer.  Measured on main with 200 connections whose
+  requests compute 2 ms twice, a message and its reply went from 0.1 ms
+  to 381 ms.
 
 ## FIXED (2.9.2), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 

@@ -133,6 +133,8 @@ budget without yielding, and
 yields in that case (returning 1 if it did).  Sprinkle
 .Fn xtc_yield_if_due
 in a compute loop and a co-resident coroutine keeps making progress.
+One that waits for I/O or a timer can wait for 64 such runs; see
+.Xr xtc_loop 3 .
 .Fn xtc_yield_check
 is also the queryable "over budget" signal an embedder can wire to a
 cancellation token -- fire an
