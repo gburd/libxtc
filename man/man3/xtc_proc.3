@@ -1497,16 +1497,19 @@ from one.
 A handler that takes the return to mean the fault was not handled, and
 ends the process, ends it for a fault that was contained.
 .Pp
-Call
-.Fn xtc_fault_guard_install
-on every OS thread that hosts a loop.  The handler is process-wide, but
-the alternate signal stack belongs to the thread that made the call.  A
+One call, from any thread, covers every loop of the process, since the
+handler is process-wide, but the alternate signal stack belongs to the
+thread that made the call.
+So call it on every OS thread that hosts a loop: a
 common idiom is to install it at the entry of one long-lived fiber per
 loop thread (a supervisor); the call is idempotent, so repeated
-installs are harmless.  On a loop thread that never made the call the
-handler runs on the faulting fiber's own stack, and a fault with little
-of that stack left takes down the whole process rather than being
-contained.
+installs are harmless.
+On a loop thread that never made the call the
+handler runs on the faulting fiber's own stack.
+A fault with little of that stack left (about 7 KiB, measured on Linux
+on x86-64) takes down the whole process rather than being contained,
+and a stack overflow there ends it with no dump from
+.Xr xtc_crash_handler_install 3 .
 .Fn xtc_proc_recovery_arm
 arms a recovery frame for the calling process (used like
 .Xr sigsetjmp 3 :

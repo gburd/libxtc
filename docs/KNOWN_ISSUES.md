@@ -6,7 +6,7 @@ lede: >-
   Honest caveats, workarounds, and the platform-verification status.
 permalink: /reference/known-issues/
 ---
-## FIXED (main, 2.9.2): a client could end a server copied from the documentation
+## FIXED (2.9.2): a client could end a server copied from the documentation
 
 Two programs in the documentation were wrong in a way that a remote peer
 decides.  Anyone who started a server from them should compare.
@@ -23,9 +23,9 @@ and writes the rest when the socket has room.
 `docs/tls.md` showed a handshake loop that called `abort()` on any result
 but `XTC_OK` and `XTC_E_AGAIN`, which a peer that does not speak TLS
 produces.  The page now shows the tested `14_tls_echo.c`, which closes
-that one connection.  lts/2.1 has both texts.
+that one connection.  2.1 has both texts.
 
-## FIXED (main, 2.9.2): two lock files and two headers did not carry PostgreSQL's notice
+## FIXED (2.9.2): two lock files and two headers did not carry PostgreSQL's notice
 
 `src/ptc/lock_lw.c` and `src/ptc/lock_lr.c` said in their headers that
 they were ported from PostgreSQL code, and `AUTHORS` said that each such
@@ -38,9 +38,9 @@ left-right lock.
 
 `debian/copyright` lists the four files, and also what it left out: munit
 (MIT, in the tests), `install-sh`, `config.guess`, `config.sub`, and
-`configure`.  lts/2.1 lacks the notices too.
+`configure`.  2.1 lacked the notices too, through 2.1.15.
 
-## FIXED (main, 2.9.2): on 32-bit Linux, file I/O past 2 GiB went to the wrong offset
+## FIXED (2.9.2): on 32-bit Linux, file I/O past 2 GiB went to the wrong offset
 
 `configure` did not ask for large files, so on a 32-bit glibc host whose
 compiler does not ask by itself `off_t` was 32 bits in the library.
@@ -54,7 +54,7 @@ between 2 and 4 GiB became negative and was refused.  It concerned
 failed with `EOVERFLOW` on a file system whose inode numbers need more
 than 32 bits.  The single-file amalgamation did the same.  A 64-bit
 host, musl, and a meson build (meson asks for large files itself) were
-not affected.  lts/2.1 has it too.
+not affected.  2.1.15 has it too.
 
 Measured on a 32-bit ARM build run under qemu: with "AAAA" at offset
 4096, a write of "BBBB" at 4 GiB + 4096 returned `XTC_OK`, offset 4096
@@ -65,8 +65,9 @@ defines `_FILE_OFFSET_BITS`, and the library does not compile where
 `off_t` is not 8 bytes.  No installed header uses `off_t`, so the ABI
 did not change, and a program built with either size links with the
 library.  `xtc_tls_sendfile` passes an `off_t` to OpenSSL, so a 32-bit
-OpenSSL must have been built with large files too, as Debian's is.  `test_aio` `/far_offset` and `/far_offset_offload` write and
-read on both sides of 4 GiB; on the 32-bit build they fail without the
+OpenSSL must have been built with large files too, as Debian's is.
+`test_aio` `/far_offset` and `/far_offset_offload` write and read on
+both sides of 4 GiB; on the 32-bit build they fail without the
 change and pass with it.  On a 64-bit host they passed before.
 
 ## OPEN: a large local array on a fiber can write into another fiber's stack
@@ -92,7 +93,7 @@ say which compilers have it.  No function of the library itself has a frame
 of more than 2,700 bytes.
 Windows is not affected, because its compilers touch every page.
 
-## FIXED (main, 2.9.2): a fault raised under one of libxtc's own locks was contained, and the lock stayed held
+## FIXED (2.9.2): a fault raised under one of libxtc's own locks was contained, and the lock stayed held
 
 The fault guard (`xtc_fault_guard_install`) unwinds a process that
 faults, unless it is in a critical section.  It did not ask whether the
@@ -135,7 +136,7 @@ ends); `test_unsafe_depth` checks the count in all six allocator hooks;
 and `test_sim_down_kind` checks under the simulator that the process ends
 (planted as 299).
 
-## FIXED (main, 2.9.2): a second `xtc_lrlock` writer on a loop could block the loop for good
+## FIXED (2.9.2): a second `xtc_lrlock` writer on a loop could block the loop for good
 
 `xtc_lrlock_publish` waits for the readers that are still in, and in a
 fiber it waits by giving the loop back.  The writer held a
@@ -169,7 +170,7 @@ waiting writer, and a writer that migrates while it waits.
 none did, so its writers wait; the simulator refuses a run in which a
 fiber yields holding an internal lock (planted as 300).
 
-## FIXED (main, 2.9.2): `xtc_monitor` and `xtc_link` could return `XTC_OK` and never report the death
+## FIXED (2.9.2): `xtc_monitor` and `xtc_link` could return `XTC_OK` and never report the death
 
 `xtc_monitor` and `xtc_link` looked the target up, and then put an entry
 on the target's list.  A target on another loop that exited between the
@@ -220,7 +221,7 @@ a destructor, `test_oom_sweep` fails each allocation, and
 `test_sim_composition` counts every DOWN and EXIT under the simulator
 (planted as 297 and 298).
 
-## FIXED (main, 2.9.2): a process that outlived many links kept an entry for each
+## FIXED (2.9.2): a process that outlived many links kept an entry for each
 
 A link is an entry on each of the two processes.  When one of them
 exited, the other's entry stayed until that one exited too, so a
@@ -290,7 +291,7 @@ moved.
 What to do today: do not yield inside a read, or do not make a process
 that does so migratable.  `xtc_lrlock(3)` says so now.
 
-## FIXED (main, 2.9.2): under kTLS, a fault in the application's SNI callback would have ended the program
+## FIXED (2.9.2): under kTLS, a fault in the application's SNI callback would have ended the program
 
 The OpenSSL backend brackets each call that can write to the socket of a
 connection with `xtc_tls_enable_ktls`, to keep a `SIGPIPE` from it away
@@ -304,17 +305,17 @@ The callback now runs outside the bracket, as it always has without kTLS:
 a fault in it ends the one process, and it sees the thread's own signal
 mask.  `test_tls_ktls` `/sni_callback` checks all three.
 
-## FIXED (main, 2.9.2): a lock manager that could not be created leaked its slab
+## FIXED (2.9.2): a lock manager that could not be created leaked its slab
 
 `xtc_lockmgr_create` makes the slab for its lock entries and then
 allocates the array of partitions.  When that allocation failed it
 returned `XTC_E_NOMEM` and left the slab behind, in the process's list
-of caches, for as long as the process ran.  2.9.1 has it, and lts/2.1
-has the same code.  It now destroys the slab.  `test_oom_sweep`
+of caches, for as long as the process ran.  2.9.1 has it, and so does
+2.1.15.  It now destroys the slab.  `test_oom_sweep`
 (`/coverage/oom_sweep/lockmgr`) fails each allocation of a create, a
 locker, and a first lock in turn, and requires that nothing is left.
 
-## FIXED (main, 2.9.2): an upgrade could return XTC_OK and leave the locker without the new mode
+## FIXED (2.9.2): an upgrade could return XTC_OK and leave the locker without the new mode
 
 When `xtc_lock_upgrade` has to wait, its grant is a second lock of the
 locker on the object, and the call then dropped the older of the two.
@@ -324,7 +325,7 @@ another lock on the object after the grant and before the upgrade
 returned, the next-newest was the upgrade's own.  The call returned
 `XTC_OK`, the locker was left with two shared locks, and another locker
 could share what the caller thought it held exclusively.  2.9.1 has it,
-and lts/2.1 has the same code.  A program in which each locker belongs
+and so does 2.1.15.  A program in which each locker belongs
 to one proc or thread could not meet it.
 
 An upgrade now raises the very lock it was called for, and drops the one
@@ -332,10 +333,10 @@ it waited with.  `test_lockmgr` (`/m13/lockmgr/upgrade_shared_locker`)
 covers it, and two upgrades of one lock at once.  `test_sim_lockmgr`
 covers it on a seeded schedule, with planted bug 309.
 
-## FIXED (main, 2.9.2): the lock manager missed deadlocks, aborted lockers in none, and could overflow a fiber's stack
+## FIXED (2.9.2): the lock manager missed deadlocks, aborted lockers in none, and could overflow a fiber's stack
 
-The deadlock detector had five faults.  2.9.1 has them, and lts/2.1 has
-the same code.
+The deadlock detector had five faults.  2.9.1 has them, and so does
+2.1.15.
 
 - It saw that a waiter waits for the holders of a lock, and not that it
   waits for the waiters queued ahead of it.  T1 shares k1, T2 waits for
@@ -372,7 +373,7 @@ handle as for any other deadlock.
 adds seeded storms of lockers that wait without a timeout, so a deadlock
 that is missed stops the run, with planted bugs 302 and 303.
 
-## FIXED (main, 2.9.2): releasing another locker's locks could leave an exclusive lock with two holders
+## FIXED (2.9.2): releasing another locker's locks could leave an exclusive lock with two holders
 
 `xtc_lock_release_all` and `xtc_lockmgr_failchk` may be called for a
 locker that is waiting in `xtc_lock_get` somewhere else.  If the lock
@@ -380,7 +381,7 @@ had just been granted to that wait, and the waiter had not run yet, the
 call released the lock and freed the waiter's entry.  The waiter then
 ran, read the freed entry, and returned `XTC_OK`, while the lock was
 free for the next locker to take as well.  `xtc_lock_put` for another
-locker did the same.  2.9.1 has it, and lts/2.1 has the same code.
+locker did the same.  2.9.1 has it, and so does 2.1.15.
 
 A lock is now the locker's only once the call that waited for it
 returns.  Until then, releasing the locker's locks aborts the wait,
@@ -389,7 +390,7 @@ and the lock is free at once.  `xtc_lock_put` finds no lock there and
 returns `XTC_E_INVAL`.  `test_lockmgr` (`/m13/lockmgr/grant_not_seen`)
 and `test_sim_lockmgr` cover it, the latter with planted bug 301.
 
-## FIXED (main, 2.9.2): destroying a slab cache could run a destructor twice, or on a damaged object
+## FIXED (2.9.2): destroying a slab cache could run a destructor twice, or on a damaged object
 
 `xtc_slab_destroy` runs the cache's destructor on every object still
 allocated.  It took every slot that was on no free list for one, but a
@@ -398,7 +399,7 @@ none.  Its destructor had run at the free and ran again, so one that
 closes a descriptor closed it twice.  And to tell the slots apart,
 destroy wrote a marker into the second word of every slot, live ones
 too: a live object that held descriptor 7 reached its destructor holding
-0.  2.9.1 has it, and lts/2.1 has the same code.
+0.  2.9.1 has it, and so does 2.1.15.
 
 In a cache with a destructor, a free slot now carries a mark, written
 when the object is freed and cleared when it is allocated, and destroy
@@ -410,7 +411,7 @@ destructor does nothing new.  `test_slab`
 run once in an object's lifetime.  They run on every allocation and
 every free, as they always did; both now say so.
 
-## FIXED (main, 2.9.2): a thread that exited stranded the slab slots in its magazines
+## FIXED (2.9.2): a thread that exited stranded the slab slots in its magazines
 
 A thread's exit freed its magazines and not the free slots in them, so
 each thread that had used a cache took up to `magazine_size` slots with
@@ -420,7 +421,7 @@ left 160,000 KiB in a cache with nothing in use.  The message envelopes
 come from such a cache, and creating and destroying 2,000 executors of 4
 loops grew the process to 45 MiB.  On Windows a magazine belongs to a
 fiber, so there each fiber that ended did the same (read in the code,
-not run).  2.9.1 has it, and lts/2.1 has the same code.
+not run).  2.9.1 has it, and so does 2.1.15.
 
 An exiting thread now gives its slots back to every cache that still
 exists.  The first program above holds nothing after a reap, and the
@@ -442,7 +443,7 @@ one, still uses freed memory.  On Windows the table is freed when its
 fiber ends, and a fiber-local-storage callback of the application's that
 runs later may find it freed too (not run).
 
-## FIXED (main, 2.9.2): a thread that outlived a slab cache could be handed the next cache's memory from the old one
+## FIXED (2.9.2): a thread that outlived a slab cache could be handed the next cache's memory from the old one
 
 Each thread keeps a small magazine of free slots for a cache it uses,
 and found it by the cache's address.  `xtc_slab_destroy` emptied only
@@ -455,8 +456,7 @@ Every lock manager has a slab for its lock entries, so the public lock
 API was enough: a worker that takes and drops 8 locks in each of a
 series of managers that another thread creates and destroys died with
 SIGSEGV in the second manager, 3 runs of 3.  When the worker itself
-destroyed each manager, 2,000 passed.  2.9.1 has it, and lts/2.1 has the
-same code.
+destroyed each manager, 2,000 passed.  2.9.1 has it, and so does 2.1.15.
 
 A cache now has a number that is never used again, and a magazine is
 found by that number, so one that outlives its cache matches nothing.
@@ -467,7 +467,7 @@ number where it compared an address, and costs no more.  `test_slab`
 and on the old library a long-lived thread's second cache hands it
 four objects that are not the cache's.
 
-## FIXED (main, 2.9.2): a reap of every slab cache could walk into one being destroyed
+## FIXED (2.9.2): a reap of every slab cache could walk into one being destroyed
 
 `xtc_slab_reap_all` walks the list of live caches and reaps each one.
 `xtc_slab_destroy` freed the cache's chunks and its lock first and took
@@ -476,7 +476,7 @@ the cache, released its chunks a second time, and the process died on
 the double free.  `xtc_slab_reaper_spawn`'s proc and the memory-pressure
 listener (`xtc_slab_pressure_create`) both call `xtc_slab_reap_all`, so
 a program that uses either and destroys a cache, a loop, or a lock
-manager could meet it.  2.9.1 has it, and lts/2.1 has the same code.
+manager could meet it.  2.9.1 has it, and so does 2.1.15.
 
 Destroy now leaves the list first, under the list's lock, which a reap
 of every cache holds for its whole walk.  So a destroy can wait for a
@@ -485,7 +485,7 @@ a cache can no longer miss it because memory ran out.  `test_slab`
 (`/m11/slab/destroy_vs_reap_all`) creates and destroys 5,000 caches
 beside a thread that reaps in a loop; it aborts on the old library.
 
-## FIXED (main, 2.9.2): an `xtc_tnt` send went on after the close, to the next connection
+## FIXED (2.9.2): an `xtc_tnt` send went on after the close, to the next connection
 
 A security fix, in the experimental `xtc_tnt`.  `xtc_tnt_submit_close`
 closed the descriptor at once, whatever else the Isolate had in flight
@@ -539,7 +539,7 @@ test then sends the next client nothing.
 `test_tnt_close` covers each of these but the last, and fails before on
 io_uring and epoll alike.  kqueue was not run.
 
-## FIXED (main, 2.9.2): one message to an `xtc_tnt` shard's process stopped the shard
+## FIXED (2.9.2): one message to an `xtc_tnt` shard's process stopped the shard
 
 A shard and each of its I/O couriers is a process, and waits for a
 descriptor with `xtc_proc_wait_fd`, which returns at once while the
@@ -553,7 +553,7 @@ neither anything, but `xtc_inspect_procs` shows both (`tnt-shard`,
 it.  Both now wait with `XTC_WAIT_FD_ONLY`.  `test_tnt_close`'s `MAIL`
 fails before.
 
-## FIXED (main, 2.9.2): on io_uring a forked "isolated" child could crash its parent
+## FIXED (2.9.2): on io_uring a forked "isolated" child could crash its parent
 
 A security fix, for the io_uring backend (the default on Linux with
 liburing).  A child of `xtc_osproc_spawn` that runs a callback
@@ -583,7 +583,7 @@ running executor with preemption and while other threads create and
 destroy loops, and fails before.  `/fn_old_loop` and `/fn_old_loop_aio`
 destroy inherited loops in both orders.
 
-## FIXED (main, 2.9.2): a child process could end a server or a supervisor in its parent
+## FIXED (2.9.2): a child process could end a server or a supervisor in its parent
 
 A security fix.  An `xtc_app` asks a child to finish with a message of
 public bytes, `XTC_APP_SHUTDOWN_MSG`, and its receivers looked at the
@@ -609,7 +609,7 @@ sender with the pid `xtc_xproc_recv_from` returned.
 fails before.  `test_sim_forged_down` sends such messages across three
 loops; planted bug 312 takes one and is caught at the first seed.
 
-## FIXED (main, 2.9.2): a supervised child whose restart failed was gone, and nothing said so
+## FIXED (2.9.2): a supervised child whose restart failed was gone, and nothing said so
 
 Under `XTC_SUP_ONE_FOR_ONE` and `XTC_SUP_SIMPLE_OFO`, when a child died
 and the spawn of its replacement failed for want of memory, the
@@ -632,7 +632,7 @@ supervisor on a failed spawn and still do.
 `test_sup` `/respawn_fails` and `test_sim_sup_backoff` (planted bug 308)
 fail before.
 
-## FIXED (main, 2.9.2): a forked "isolated" child held the parent's sockets and other children's channels
+## FIXED (2.9.2): a forked "isolated" child held the parent's sockets and other children's channels
 
 A security fix.  A child of `xtc_osproc_spawn` that runs a callback
 (`opts.fn`, `xtc_osproc_isolated_spawn`) or of `xtc_xproc_spawn` kept
@@ -669,7 +669,7 @@ is a fresh image (`opts.argv`, `xtc_xproc_spawn_entry`).
 `test_osproc` `/fn_no_fd_leak` and `/fn_fd_reuse`, and `test_app`
 `/drain_child_sigterm`, fail before.
 
-## FIXED (main, 2.9.2): after a timeout, `xtc_osproc_call` returned the previous request's reply
+## FIXED (2.9.2): after a timeout, `xtc_osproc_call` returned the previous request's reply
 
 A security fix.  `xtc_osproc_call` sends a request to a worker process
 and takes the next frame from the channel as its reply.  A call that
@@ -693,7 +693,7 @@ stop working.
 `test_isolated` `/call_after_timeout` and `/call_timeout_covers_send`
 fail before.
 
-## FIXED (main, 2.9.2): a child process could answer an `xtc_svr_call` made in its parent
+## FIXED (2.9.2): a child process could answer an `xtc_svr_call` made in its parent
 
 A security fix.  An `xtc_svr_call` from a process took for its reply any
 message in the caller's mailbox that ended in a constant eight-byte
@@ -728,8 +728,8 @@ reply, and request functions set it.  The library's receivers decide by
 that and never read it from the payload, the registry's reaper
 included.  (The drain request, `XTC_APP_SHUTDOWN_MSG`, is public and
 any process of the program may send it, so it is still told by its
-bytes, but not in a child process's message: see the entry above.)  A
-frame that a relay forwards from another process never carries one of
+bytes, but not in a child process's message: see "a child process could
+end a server or a supervisor in its parent".)  A frame that a relay forwards from another process never carries one of
 these marks.  The markers and kind bytes are gone from the frames: a
 program that built these frames by hand to talk to a server (never
 documented) now reaches `handle_info`.  A server with no `handle_cast`
@@ -799,7 +799,7 @@ check again makes a new context with new ticket keys; `xtc_tls.h` and
 xtc_tls(3) say so.  The development releases have it as well.  lts/2.1 has no
 `session_tickets`.
 
-## FIXED (main, 2.9.2): a TLS handshake started by a read or a write skipped a check
+## FIXED (2.9.2): a TLS handshake started by a read or a write skipped a check
 
 On two backends part of the peer's check was in `xtc_tls_handshake`
 only, and a program that called `xtc_tls_write` or `xtc_tls_read` on a
@@ -829,7 +829,7 @@ SChannel.  2.9.1 and 2.1.15 have the defect.
 wolfSSL, `test_tls_server` `/first_io_checks_client` on mbedTLS, and
 `test_tls_client` `/name_fixed_at_start` on all but wolfSSL.
 
-## FIXED (main, 2.9.2): an OpenSSL context from NULL opts missed part of the hardening
+## FIXED (2.9.2): an OpenSSL context from NULL opts missed part of the hardening
 
 `xtc_tls_ctx_create(role, NULL, ...)` returned a context without two of
 the defaults that `xtc_tls.h` says every context has: renegotiation was
@@ -844,7 +844,7 @@ two settings.  2.9.1 and 2.1.15 have the defect.
 `test_tls_client` `/null_opts_moved_write` fails on the old code on
 OpenSSL and BoringSSL.
 
-## FIXED (main, 2.9.2): a context chosen by SNI did not keep its own TLS version limits
+## FIXED (2.9.2): a context chosen by SNI did not keep its own TLS version limits
 
 A server context with `min_version` `XTC_TLS_VER_13` refused a TLS 1.2
 client that connected to it directly, and accepted the same client when
@@ -863,7 +863,7 @@ does not (measured on OpenSSL 3.5).  Only OpenSSL has the callback.
 
 `test_tls_server` `/sni_version` fails on the old code on OpenSSL.
 
-## FIXED (main, 2.9.2): an encrypted key with no `passphrase_cb` stopped a server at a prompt
+## FIXED (2.9.2): an encrypted key with no `passphrase_cb` stopped a server at a prompt
 
 `xtc_tls.h` says that an encrypted `key_file` with no `passphrase_cb`
 fails to load and never prompts.  On the OpenSSL backend
@@ -879,7 +879,7 @@ do not prompt either.  2.9.1 and 2.1.15 have the defect.
 process whose terminal is a pty.  On the old code it fails on OpenSSL
 and LibreSSL.
 
-## FIXED (main, 2.9.2): every TLS backend but OpenSSL ignored `crl_file` and `crl_dir`
+## FIXED (2.9.2): every TLS backend but OpenSSL ignored `crl_file` and `crl_dir`
 
 On GnuTLS, mbedTLS, and wolfSSL a client whose `crl_file` revoked the
 server's certificate connected to it, and so did one whose `crl_file` did
@@ -900,7 +900,7 @@ them; the development releases refuse them.
 `test_tls_server` `/crl_not_ignored` fails on the old code on GnuTLS,
 mbedTLS, and wolfSSL.
 
-## FIXED (main, 2.9.2): a resumed TLS session skipped the checks of the context it resumed on
+## FIXED (2.9.2): a resumed TLS session skipped the checks of the context it resumed on
 
 A resumed handshake carries no certificate, so what was checked is
 whatever the first handshake checked.  libxtc let a session from one
@@ -992,7 +992,7 @@ On the old code `/trust_scope` fails on OpenSSL, GnuTLS, and mbedTLS,
 but GnuTLS, and `/sni_settings` and `/sni_session_scope` on OpenSSL, the
 only backend that runs those two.
 
-## FIXED (main, 2.9.2): a wolfSSL client's TLS 1.2 handshake failed when its ticket was refused
+## FIXED (2.9.2): a wolfSSL client's TLS 1.2 handshake failed when its ticket was refused
 
 A client that offers a saved session to a server that can no longer open
 the ticket, for example after the server restarted with a new key,
@@ -1014,7 +1014,7 @@ behavior.  2.9.1 has the defect; lts/2.1 has no session calls.
 with a new key, and to one with tickets off, at TLS 1.2 and at the
 backend's best version.
 
-## FIXED (main, 2.9.2): on wolfSSL a session from one server context resumed on another
+## FIXED (2.9.2): on wolfSSL a session from one server context resumed on another
 
 wolfSSL keeps one session cache for the whole process, and a server
 resumes from it by session ID without being asked.  So a TLS 1.2 client
@@ -1024,9 +1024,9 @@ required a client certificate (`XTC_TLS_VERIFY_REQUIRE`), it accepted
 the client without one.  Any TLS client can do this: it was measured
 with `openssl s_client -tls1_2 -no_ticket` and no shared ticket keys.
 
-On main and lts/2.9 it needs `session_tickets` above 0, because with
+On this line it needs `session_tickets` above 0, because with
 both resumption options at 0 the backend already turned the cache off.
-On lts/2.1, which has no resumption options and left the cache alone, it
+On 2.1.15, which has no resumption options and left the cache alone, it
 happens with the default options.  The other backends refused the
 session in the same test.
 
@@ -1041,7 +1041,7 @@ tickets, though the page says tickets are off.  It no longer does.
 `test_tls_server` `/session_id_scope` runs that client against two
 contexts.  On the old code it fails on wolfSSL.
 
-## FIXED (main, 2.9.2): GnuTLS and wolfSSL accepted TLS versions below the minimum
+## FIXED (2.9.2): GnuTLS and wolfSSL accepted TLS versions below the minimum
 
 `xtc_tls_opts_t.min_version` was not a minimum on two backends.
 
@@ -1089,7 +1089,7 @@ have both defects.
 the old code it fails on GnuTLS at the 1.0 hello and on wolfSSL at the
 1.1 one.
 
-## FIXED (main, 2.9.2), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
+## FIXED (2.9.2), fcontext builds only: on macOS a proc's exit blocked every signal in every thread
 
 A proc that ended through `xtc_exit_self` or a kill (`xtc_exit_pid`, a
 link) unwound to its entry with `setjmp` and `longjmp`.  On macOS
@@ -1104,7 +1104,7 @@ server started and answered queries, and could not be stopped.  The
 unwind has been `setjmp` and `longjmp` since 0.1.0, and libxtc's own
 threads have blocked every signal since 1.4.2; before that an exit
 spread whatever mask the loop's thread had.  2.9.1 and every release
-before it had it; lts/2.1 has the same code.
+before it had it, and so did 2.1 through 2.1.15.
 
 This entry is about a build whose fibers run on fcontext, which on
 macOS is arm64 by default.  On a ucontext build, which is every Intel
@@ -1173,7 +1173,7 @@ ones here.
 Not fixed by this change: a contained fault, which did the same (the
 next entry), and a macOS ucontext build (the entry after it).
 
-## FIXED (main, 2.9.2), fcontext builds only: on macOS a contained fault blocked every signal in every thread
+## FIXED (2.9.2), fcontext builds only: on macOS a contained fault blocked every signal in every thread
 
 A fault the guard contains (`xtc_fault_guard_install`) returns to the
 proc's recovery frame, the one `xtc_proc_recovery_arm` arms or the one
@@ -1186,7 +1186,7 @@ fault on a loop thread blocked `SIGTERM`, `SIGINT`, `SIGQUIT`,
 date from 0.4.0, and libxtc's own threads have blocked every signal
 since 1.4.2; before that a contained fault spread whatever mask the
 loop's thread had at the arm.  2.9.1 and every release before it had
-it; lts/2.1 has the same code.
+it, and so did 2.1 through 2.1.15.
 
 Measured on macOS 26.7 on arm64 as in the entry above: the main
 thread's mask became the loop thread's after a fault contained on the
@@ -1311,7 +1311,8 @@ Rosetta 2 were made on main, whose code and tests are the ones here.
 
 ## OPEN: on a macOS ucontext build every fiber switch blocks every signal in every thread
 
-**Status:** open on main, lts/2.9, and lts/2.1.
+**Status:** open on lts/2.9 and lts/2.1.  After v2026.12.31 a default
+macOS build of main uses fcontext on x86-64 too, and no longer has it.
 
 A build whose fibers run on the ucontext substrate switches them with
 `swapcontext`.  On macOS `swapcontext` puts the incoming context's
@@ -1327,7 +1328,7 @@ included.  No proc has to exit or fault, and the two fixes above do
 not help.
 
 The builds that have it: macOS on x86-64 by default, so every Intel
-Mac (libxtc has no fcontext for Mach-O on x86-64); macOS on arm64 when
+Mac (2.9 has no fcontext for Mach-O on x86-64); macOS on arm64 when
 configured `--with-coro=ucontext`; and the single-file amalgamation on
 macOS, which always uses ucontext.  A default build on Apple silicon
 has used fcontext since 1.23.1 and does not have it.
@@ -1343,7 +1344,7 @@ Mac.  Both were measured on main; 2.9 has the same substrate code.
 
 Nothing libxtc does after `swapcontext` can put the other threads'
 masks back.  The cure is to not switch fibers with it: an fcontext
-for Mach-O on x86-64, which libxtc does not have.  Until then an
+for Mach-O on x86-64, which this line does not have.  Until then an
 application on such a build cannot keep a signal open in any thread
 once a fiber has run, so a signal handler does not run.  Two ways of
 taking a signal do not need it open, and both received a
@@ -1358,7 +1359,7 @@ time, and timing has nothing to do with it.  The test now fails in
 that case, except on a macOS ucontext build, where it skips and says
 why.
 
-## FIXED (main, 2.9.2): a kill of the process that runs xtc_app_shutdown left the app running
+## FIXED (2.9.2): a kill of the process that runs xtc_app_shutdown left the app running
 
 `xtc_app_shutdown` may be called from a process on the app's loop (on
 a single-loop app, from any process that is not one of its children).
@@ -1384,7 +1385,7 @@ with the listener returning at once and with it waiting for the
 request.  It fails before (the run does not return within 10 seconds)
 and passes now.
 
-## FIXED (main, 2.9.2): xtc_app_destroy waited 5 seconds for a supervisor that could not exit, then leaked it
+## FIXED (2.9.2): xtc_app_destroy waited 5 seconds for a supervisor that could not exit, then leaked it
 
 davros report 69.  `xtc_app_destroy` joined the root supervisor for up
 to 5 seconds before it freed the loop.  The supervisor exits on its own
@@ -1418,6 +1419,13 @@ borrowed loop, where a supervisor that has not exited can still run
 when the embedder runs the loop again, so the destroy waits 5 seconds
 and then leaves the app allocated.
 
+Not fixed: a nested supervisor (`xtc_sup_child_main`) whose loop is
+stopped under it.  It is a process like any other on the loop, freed
+without unwinding, and its handle is its own to free at its exit,
+which never comes: 684 bytes in 5 allocations for each, with one
+child, which LeakSanitizer reports.  The root's handle no longer
+leaks beside it, and the destroy no longer waits.
+
 `/m10.5/app/destroy_unrun` destroys an app in each of seven such
 states, bounds each destroy at 1 second, and requires the allocation
 auditor to find nothing left.  It fails before (5000 ms in all seven;
@@ -1436,7 +1444,7 @@ something else killed it.  Those are the crashes a backtrace is most
 wanted for: a fault inside `malloc` or `free` on a corrupted heap, and
 the `abort()` glibc makes from one of `free`'s own checks (a double
 free).  Every release with the crash handler had this, from 0.6.0
-through 2.9.0; lts/2.1 has the same code and is not changed here.
+through 2.9.0, and in 2.1 through 2.1.15.
 
 Measured on 2.9 with glibc 2.40 and a program whose main thread
 allocates and frees in bursts while another thread sends it a

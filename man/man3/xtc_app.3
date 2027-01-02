@@ -169,7 +169,9 @@ has been called, which libxtc does not do by itself.
 With the guard the child alone dies, and the root supervisor sees it die with the signal
 .Pq Dv XTC_DOWN_KIND_SIGNAL
 and restarts it by the strategy.
-Each thread that runs a loop must make the call.
+One call covers every loop, except for a fault on a fiber that has used
+nearly all of its stack; to contain that one too, each thread that runs a
+loop makes the call.
 Making it first in each child does that, except for a child whose
 .Va migratable
 is set: another loop's thread can take it over, so on an app or executor

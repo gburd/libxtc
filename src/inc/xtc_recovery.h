@@ -86,7 +86,8 @@ typedef struct xtc_recovery_buf xtc_recovery_buf_t;
  * (call once per loop thread for the alt stack; the handler is
  * installed once).  A thread that already has an alternate stack of at
  * least 16 KiB (ASan's, a language runtime's) keeps it.  A fault the
- * guard cannot contain (no proc, a critical section, a stack overflow)
+ * guard cannot contain (no proc, a critical section, a stack overflow,
+ * one raised while the thread holds a lock of libxtc's: xtc_proc(3))
  * goes to the handler the guard displaced -- an application's, a
  * sanitizer's, or xtc_crash_handler_install's (in either install order)
  * -- and then to the default action.  On Windows it registers a
