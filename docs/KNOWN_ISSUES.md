@@ -286,11 +286,16 @@ free).  Every release with the crash handler through 2.1.15 had this.
 
 `xtc_crash_handler_install` now takes one backtrace itself before it
 installs the handler, so the library is loaded by then and the
-handler's capture allocates nothing.  `test_dump`
-`/dump/allocator_lock_held` frees a chunk twice in a process with two
-threads, so that glibc aborts inside `free` with the arena's lock held,
-and requires one line for each frame the dump counts.  It runs on glibc
-only, and not under a sanitizer, which has a `free` of its own.
+handler's capture allocates nothing.  The install can therefore open a
+file.  A program that first entered a seccomp filter which kills on
+`open(2)` and then installed the handler ran on 2.1.15, and ends with
+`SIGSYS` at the install now: install the handler before the filter.
+
+`test_dump` `/dump/allocator_lock_held` frees a chunk twice in a process
+with two threads, so that glibc aborts inside `free` with the arena's
+lock held, and requires one line for each frame the dump counts.  It
+runs on glibc only, and not under a sanitizer, which has a `free` of its
+own.
 
 Not fixed: after the backtrace the handler lists the loops and the
 processes, which allocates and takes locks, and it can block there in the

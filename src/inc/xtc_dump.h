@@ -76,7 +76,8 @@ XTC_API void xtc_panic(const char *file, int line, const char *fmt, ...) XTC_NOR
  * Idempotent.  Does NOT install SIGCHLD/SIGTERM/etc. -- only faults.
  * It takes one backtrace of its own before installing, so whatever the
  * platform loads or allocates on the first one (glibc loads libgcc_s)
- * is done here and not in the handler.
+ * is done here and not in the handler.  So it can open a file: call it
+ * before the process enters a sandbox that refuses or kills on open(2).
  * Composes with xtc_fault_guard_install in either order: the guard keeps
  * SIGSEGV/SIGBUS/SIGFPE/SIGILL and contains proc faults, and a fault it
  * cannot contain is dumped by this handler.  When several threads fault

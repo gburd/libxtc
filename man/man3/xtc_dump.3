@@ -172,6 +172,9 @@ The first backtrace a process takes may load or allocate
 so
 .Fn xtc_crash_handler_install
 takes one itself before it installs the handler.
+So the install can open a file: call it before the process gives up
+the right to
+.Pq before it enters a sandbox that refuses or kills on Xr open 2 .
 On FreeBSD the system unwinder allocates when it unwinds through some
 frames compiled by gcc, so there the backtrace itself can still block
 in the same way.
@@ -239,6 +242,10 @@ XTC_ASSERT_F(pin > 0, "unfix underflow: frame=%ld", (long)idx);
 In 2.1.11 a thread that faults while another writes the dump
 began to wait for it; before, it ended the process with the default
 action and the dump stopped after its banner.
+Through 2.1.15 the handler took the process's first backtrace itself,
+at the crash; since 2.1.16
+.Fn xtc_crash_handler_install
+takes it, so on glibc the install loads libgcc_s.
 .Sh AUTHORS
 The
 .Nm xtc
